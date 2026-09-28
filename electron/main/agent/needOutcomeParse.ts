@@ -1,0 +1,175 @@
+import type { ChatColumns, ChatPalette, NeedPanelState, PanelPage } from './buildSession'
+
+export type ModelOutcome = { summary: string; text: string; data: Record<string, unknown> | null }
+
+export function stripMarkdownJsonFence(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/, '')
+    .trim()
+}
+
+export function parseJsonObject(raw: string): Record<string, unknown> | null {
+  const text = stripMarkdownJsonFence(raw)
+  if (!text || text === '无') return null
+  const candidates = [text]
+  const object = text.match(/\{[\s\S]*\}/)?.[0]
+  if (object && object !== text) candidates.push(object)
+  for (const candidate of candidates) {
+    try {
+      const value = JSON.parse(candidate) as unknown
+      if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>
+    } catch {
+      /* try next */
+    }
+  }
+  return null
+}
+
+export function parseData(raw: string): Record<string, unknown> | null {
+  const parsed = parseJsonObject(raw)
+  if (parsed) return parsed
+  const panel: Record<string, string> = {}
+  for (const line of raw.split(/\n+/)) {
+    const matched = line.trim().match(/^(品牌名称|公司名|品牌|所属行业|行业)\s*[：:]\s*(.+)$/)
+    if (!matched) continue
+    const value = matched[2].trim()
+    if (!value || value === '无') continue
+    if (/^(品牌名称|公司名|品牌)$/.test(matched[1])) panel.brand = value
+    if (/^(所属行业|行业)$/.test(matched[1])) panel.industry = value
+  }
+  return Object.keys(panel).length ? { panel } : null
+}
+
+export function submitFromText(raw: string): Record<string, unknown> | null {
+  if (!raw.trim()) return null
+  const marked = raw.match(/【提交数据】\s*([\s\S]*?)(?:\s*【(?:回答|思考结论)】|$)/)
+  if (marked) {
+    const data = parseData(marked[1])
+    if (data) return data
+  }
+  return parseData(raw)
+}
+
+function looksLikeProtocolDump(text: string): boolean {
+  return /DSML|tool_call|invoke\s+name=/i.test(text)
+}
+
+function stripProtocolMarkup(text: string): string {
+  const cleaned = text
+    .replace(/<\/?｜｜[^>]+>/g, '')
+    .replace(/<\/?\|[^|>]+\|>/g, '')
+    .replace(/invoke\s+name="[^"]*"\s*/gi, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  return parseJsonObject(cleaned) ? '' : cleaned
+}
+
+function spokenFallback(data: Record<string, unknown> | null): string {
+  const row = data && typeof data === 'object' ? data : null
+  const nested = row?.panel && typeof row.panel === 'object' ? (row.panel as Record<string, unknown>) : row
+  if (Array.isArray(nested?.pages) && nested.pages.length) {
+    return '各页设计记下了，写到右边了。\n\n接着问现成材料：公司介绍、产品或服务、案例、图片，手头有没有？没有就说没有，后面由 AI 写。'
+  }
+  return '记下了。'
+}
+
+export function splitOutcome(raw: string): ModelOutcome {
+  const matched = raw.match(
+    /【思考结论】\s*([\s\S]*?)\s*【提交数据】\s*([\s\S]*?)\s*【回答】\s*([\s\S]*)$/
+  )
+  if (matched) {
+    return {
+      summary: matched[1].trim(),
+      data: parseData(matched[2]),
+      text: matched[3].trim()
+    }
+  }
+  const legacy = raw.match(/```jz-data\s*([\s\S]*?)```/)
+  if (!legacy) return { summary: '', text: raw.trim(), data: null }
+  return {
+    summary: '',
+    text: raw.replace(legacy[0], '').trim(),
+    data: parseData(legacy[1])
+  }
+}
+
+export function outcomeFromComplete(content: string, think: string): ModelOutcome {
+  const spoken = splitOutcome(content)
+  const planned = think ? splitOutcome(think) : { summary: '', text: '', data: null }
+  const data =
+    spoken.data ||
+    planned.data ||
+    (looksLikeProtocolDump(content) ? parseJsonObject(content) : null) ||
+    submitFromText(think) ||
+    submitFromText(content)
+  const text = stripProtocolMarkup(spoken.text)
+  return {
+    summary: spoken.summary || planned.summary,
+    text: text || spokenFallback(data),
+    data
+  }
+}
+
+export function asColumns(value: unknown): ChatColumns | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const row = value as { title?: unknown; items?: unknown }
+  if (!Array.isArray(row.items)) return undefined
+  const items = row.items.map((name) => String(name || '').trim()).filter(Boolean)
+  if (!items.length) return undefined
+  return { title: String(row.title || '栏目确认'), items }
+}
+
+export function asPages(value: unknown): PanelPage[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const out: PanelPage[] = []
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue
+    const row = item as { name?: unknown; kind?: unknown; brief?: unknown; summary?: unknown; text?: unknown }
+    const name = String(row.name || '').trim()
+    const brief = String(row.brief || row.summary || row.text || '').trim()
+    const kind = String(row.kind || '').trim()
+    if (!name || !brief) continue
+    out.push({ name, kind, brief })
+  }
+  return out.length ? out : undefined
+}
+
+export function asPanel(value: unknown): Partial<NeedPanelState> | null {
+  if (!value || typeof value !== 'object') return null
+  const row = value as Record<string, unknown>
+  const nested = row.panel && typeof row.panel === 'object' ? (row.panel as Record<string, unknown>) : row
+  const patch: Partial<NeedPanelState> = {}
+  if (typeof nested.brand === 'string' && nested.brand.trim()) patch.brand = nested.brand.trim()
+  if (typeof nested.industry === 'string' && nested.industry.trim()) patch.industry = nested.industry.trim()
+  if (typeof nested.styleId === 'string' && nested.styleId.trim()) patch.styleId = nested.styleId.trim()
+  if (typeof nested.slogan === 'string' && nested.slogan.trim()) patch.slogan = nested.slogan.trim()
+  if (nested.audience === 'b' || nested.audience === 'c' || nested.audience === 'both') patch.audience = nested.audience
+  if (typeof nested.reference === 'string' && nested.reference.trim()) patch.reference = nested.reference.trim()
+  if (typeof nested.notes === 'string' && nested.notes.trim()) patch.notes = nested.notes.trim()
+  if (typeof nested.protoChanges === 'string' && nested.protoChanges.trim()) patch.protoChanges = nested.protoChanges.trim()
+  if (typeof nested.devChanges === 'string' && nested.devChanges.trim()) patch.devChanges = nested.devChanges.trim()
+  if (Array.isArray(nested.columns)) patch.columns = nested.columns as NeedPanelState['columns']
+  if (Array.isArray(nested.colors)) patch.colors = nested.colors as NeedPanelState['colors']
+  const pages = asPages(nested.pages) || asPages(row.pages)
+  if (pages) patch.pages = pages
+  return Object.keys(patch).length ? patch : null
+}
+
+export function imageRequestsFromData(data: Record<string, unknown> | null): { title: string; prompt: string }[] {
+  if (!data) return []
+  const nested = data.panel && typeof data.panel === 'object' ? (data.panel as Record<string, unknown>).images : undefined
+  const raw = Array.isArray(data.images) ? data.images : nested
+  if (!Array.isArray(raw)) return []
+  const out: { title: string; prompt: string }[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const row = item as { title?: unknown; name?: unknown; prompt?: unknown; text?: unknown }
+    const title = String(row.title || row.name || '').trim()
+    const prompt = String(row.prompt || row.text || '').trim()
+    if (!title || !prompt) continue
+    out.push({ title, prompt })
+  }
+  return out
+}

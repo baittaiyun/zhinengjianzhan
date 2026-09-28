@@ -1,0 +1,18 @@
+{
+  "compilerOptions": {
+    "composite": true,
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "target": "ESNext",
+    "strict": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "types": ["node"]
+  },
+  "include": ["electron/**/*.ts", "electron.vite.config.ts", "src/utils/paletteTitles.ts", "src/utils/protoHtmlValid.ts",
+    "src/utils/protoNav.ts",
+    "src/utils/protoSiteChrome.ts", "src/shared/plan-quota.ts",
+    "src/components/build/industry-catalog.ts",
+    "src/components/build/visual-styles.ts"]
+}
