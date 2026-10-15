@@ -24,8 +24,8 @@ function driveRoots(): string[] {
   const system = process.env.SystemDrive || 'C:'
   roots.add(system.endsWith(':') ? `${system}\\` : system)
   if (process.platform === 'win32') {
-    for (const letter of ['C', 'D', 'E']) {
-      const root = `${letter}:\\`
+    for (let code = 65; code <= 90; code += 1) {
+      const root = `${String.fromCharCode(code)}:\\`
       if (exists(root)) roots.add(root)
     }
   } else {
@@ -235,7 +235,7 @@ export async function detectEnvironments(force = false): Promise<EnvDetectResult
   const processes = await listRunningNames(force)
   const btPath = findBtPath()
   const xpPath = findXpPath()
-  const selectedId = getSelectedEnv()
+  const selectedId = autoPickEnv()
   const items: EnvItem[] = [
     buildItem('bt', '宝塔面板', btPath, isRunning(processes, BT_PROCESS), {
       panelUrl: readBtPanelUrl(btPath),
@@ -249,6 +249,17 @@ export async function detectEnvironments(force = false): Promise<EnvDetectResult
   const value = { items, selectedId: items.some((item) => item.selected) ? selectedId : null }
   envCache = { at: Date.now(), value }
   return value
+}
+
+/** 没选过环境、本机只装了一个时，直接选上它 */
+export function autoPickEnv(): CoreEnvId | null {
+  const current = getSelectedEnv()
+  if (current) return current
+  const found = ([['bt', findBtPath()], ['xp', findXpPath()]] as const).filter(([, dir]) => dir)
+  if (found.length !== 1) return null
+  setSelectedEnv(found[0][0])
+  invalidateEnvDetect()
+  return found[0][0]
 }
 
 export function pickEnv(id: CoreEnvId): EnvDetectResult['selectedId'] {

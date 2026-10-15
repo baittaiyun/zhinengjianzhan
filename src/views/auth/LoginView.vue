@@ -6,13 +6,19 @@ import { useSessionStore } from '@/stores/session'
 
 const router = useRouter()
 const session = useSessionStore()
-const phone = ref('138****6620')
+const phone = ref('')
 const password = ref('')
 const showPassword = ref(false)
+const error = ref('')
 
 async function onLogin() {
-  await session.login(phone.value)
-  await router.push('/dashboard')
+  error.value = ''
+  try {
+    await session.login(phone.value, password.value)
+    await router.push('/dashboard')
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : '登录失败'
+  }
 }
 </script>
 
@@ -49,7 +55,7 @@ async function onLogin() {
           <p class="card-sub">使用手机号与密码登录</p>
         </header>
 
-        <p class="stub-note">开发预览：不校验密码，点登录即可进入</p>
+        <p v-if="error" class="stub-note">{{ error }}</p>
 
         <form class="login-form" @submit.prevent="onLogin">
           <div class="fld">

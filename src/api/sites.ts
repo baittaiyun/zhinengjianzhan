@@ -32,9 +32,8 @@ export async function openSite(id: string): Promise<StubSite> {
   return res.data
 }
 
-export async function openCurrentSite(): Promise<StubSite> {
+export async function openCurrentSite(): Promise<StubSite | null> {
   const res = await window.electronAPI.sites.openCurrent()
-  if (!res.ok) throw new Error(res.message)
   return res.data
 }
 

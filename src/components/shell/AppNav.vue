@@ -1,16 +1,52 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import BrandMark from '@/components/brand/BrandMark.vue'
 import defaultAvatar from '@/assets/default-avatar.png'
+import { upgradeSnapshot } from '@/api/upgrade'
+import { openUpgradeDialog } from '@/composables/upgrade-dialog'
 import { useSessionStore } from '@/stores/session'
-import { openAppTour } from '@/composables/app-tour-controller'
-import { previewInstallSplash } from '@/composables/install-splash-controller'
 
 const route = useRoute()
 const router = useRouter()
 const session = useSessionStore()
 const menuOpen = ref(false)
+const hasUpdate = ref(false)
+let checkTimer: number | undefined
+let checking = false
+let checkedAt = 0
+
+async function checkUpdate(refresh: boolean) {
+  if (checking) return
+  if (!refresh && Date.now() - checkedAt < 15000) return
+  checking = true
+  try {
+    const snap = await upgradeSnapshot(true)
+    hasUpdate.value = Boolean(snap.latest?.newer && !snap.latest.withdrawn)
+    checkedAt = Date.now()
+  } catch {
+    /* 连不上时保持上一次的结果，避免菜单闪一下就没了 */
+  } finally {
+    checking = false
+  }
+}
+
+function checkWhenVisible() {
+  if (document.visibilityState === 'visible') void checkUpdate(false)
+}
+
+onMounted(() => {
+  void checkUpdate(true)
+  checkTimer = window.setInterval(() => void checkUpdate(true), 30000)
+  window.addEventListener('focus', checkWhenVisible)
+  document.addEventListener('visibilitychange', checkWhenVisible)
+})
+
+onUnmounted(() => {
+  if (checkTimer) window.clearInterval(checkTimer)
+  window.removeEventListener('focus', checkWhenVisible)
+  document.removeEventListener('visibilitychange', checkWhenVisible)
+})
 
 const items = [
   { path: '/dashboard', label: 'AI 工作台', icon: 'dash', tour: 'nav-dash' },
@@ -32,16 +68,6 @@ async function logout() {
   menuOpen.value = false
   await session.logout()
   await router.push('/login')
-}
-
-function replayTour() {
-  menuOpen.value = false
-  openAppTour()
-}
-
-function replaySplash() {
-  menuOpen.value = false
-  previewInstallSplash()
 }
 
 function openMenu(path: string) {
@@ -76,22 +102,26 @@ function openMenu(path: string) {
       <svg v-else class="ti" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/></svg>
       {{ it.label }}
     </button>
+    <div class="an-upgrade">
+      <button v-if="hasUpdate" type="button" class="an-item" @click="openUpgradeDialog">
+        <svg class="ti" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/></svg>
+        升级中心
+        <i class="an-dot" />
+      </button>
     <div class="an-me">
       <button type="button" class="me-btn" @click="menuOpen = !menuOpen">
         <div class="avatar">
           <img v-if="session.user?.avatar" :src="session.user.avatar" alt="" class="avatar-img" />
           <img v-else :src="defaultAvatar" alt="" class="avatar-img" />
         </div>
-        <div>{{ session.user?.name || '小白' }}<br><span style="opacity:.7">{{ session.user?.plan || '专业版' }}</span></div>
+        <div>{{ session.user?.name || '小白' }}<br><span style="opacity:.7">{{ session.user?.plan || '未开通' }}</span></div>
       </button>
       <div v-if="menuOpen" class="me-menu">
         <button type="button" @click="openMenu('/member')">会员中心</button>
         <button type="button" @click="openMenu('/plans')">套餐中心</button>
-        <button type="button" @click="replaySplash">预览启动动画</button>
-        <button type="button" @click="replayTour">重新查看引导</button>
-        <button type="button" @click="openMenu('/ops/login')">运营后台预览</button>
         <button type="button" class="danger" @click="logout">退出登录</button>
       </div>
+    </div>
     </div>
   </nav>
 </template>

@@ -53,6 +53,14 @@ export const APP_TOUR_STEPS: TourStepDef[] = [
     gap: 18
   },
   {
+    route: '/preview',
+    target: 'preview-panel',
+    title: '客户预览',
+    body: '在这里填写 Cloudflare 的 Account ID 和 API Token，右边是创建令牌的步骤。配好之后，可以把原型发成一条链接给客户看。',
+    placement: 'top',
+    gap: 16
+  },
+  {
     route: '/dashboard',
     target: 'nav-dash',
     title: 'AI 工作台',

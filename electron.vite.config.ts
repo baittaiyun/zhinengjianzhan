@@ -1,3 +1,4 @@
+import { realpathSync } from 'fs'
 import { resolve } from 'path'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import vue from '@vitejs/plugin-vue'
@@ -7,7 +8,7 @@ export default defineConfig({
     plugins: [externalizeDepsPlugin()],
     build: {
       lib: {
-        entry: resolve(__dirname, 'electron/main/index.ts')
+        entry: realpathSync.native(resolve(__dirname, 'electron/main/index.ts'))
       }
     }
   },
@@ -15,7 +16,7 @@ export default defineConfig({
     plugins: [externalizeDepsPlugin()],
     build: {
       lib: {
-        entry: resolve(__dirname, 'electron/preload/index.ts')
+        entry: realpathSync.native(resolve(__dirname, 'electron/preload/index.ts'))
       }
     }
   },

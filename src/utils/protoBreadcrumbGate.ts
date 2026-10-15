@@ -112,3 +112,32 @@ export function auditPrototypeBreadcrumbs(
   }
   return out
 }
+
+/** 第一个面包屑 nav 在原文里的位置 */
+export function crumbSpan(html: string): { start: number; end: number } | null {
+  const match = /<nav\b[^>]*(?:breadcrumb|\bcrumb\b)[^>]*>[\s\S]*?<\/nav>/i.exec(html)
+  return match ? { start: match.index, end: match.index + match[0].length } : null
+}
+
+/** 面包屑里已有的「首页」和所属列表链接，由程序改成正确的 .html */
+export function fixBreadcrumbLinks(
+  html: string,
+  page: BreadcrumbPage | undefined,
+  panelPages: BreadcrumbPage[],
+  routePages: ProtoNavPage[]
+): string {
+  const spec = page || { name: '', brief: '' }
+  if (!needsBreadcrumb(spec)) return html
+  const routes = navFileByName(routePages)
+  const homeFile = (routeFile('首页', routes) || 'index.html').toLowerCase()
+  const listName = /详情/.test(spec.name) ? parentListName(spec.name, panelPages) : ''
+  const listFile = listName ? routeFile(listName, routes) : ''
+  return html.replace(/<nav\b[^>]*(?:breadcrumb|\bcrumb\b)[^>]*>[\s\S]*?<\/nav>/gi, (block) =>
+    block.replace(/(<a\b[^>]*href\s*=\s*["'])([^"']*)(["'][^>]*>)([\s\S]*?)(<\/a>)/gi, (all, head: string, href: string, mid: string, label: string, tail: string) => {
+      const text = plainText(label)
+      const want = text.includes('首页') ? homeFile : listName && text.includes(listName) ? listFile : ''
+      if (!want || fileOf(href) === want) return all
+      return `${head}${want}${mid}${label}${tail}`
+    })
+  )
+}

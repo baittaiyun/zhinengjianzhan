@@ -1,20 +1,26 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { BuildPhase, ChatMsg, CompareKind, ElectronAPI, LocalEnvInstallProgress, ModelSlotId, NeedPanelState, ProtoWork } from './api'
+import type { BuildPhase, ChatMsg, CompareKind, DevMode, DevWork, ElectronAPI, LocalEnvInstallProgress, ModelSlotId, NeedPanelState, ProtoWork, UpgradeProgress } from './api'
 
 const electronAPI: ElectronAPI = {
   window: {
     minimize: () => ipcRenderer.invoke('window:minimize'),
     toggleMaximize: () => ipcRenderer.invoke('window:toggleMaximize'),
-    close: () => ipcRenderer.invoke('window:close')
+    close: () => ipcRenderer.invoke('window:close'),
+    trace: (line: string) => ipcRenderer.send('window:trace', line)
   },
   shell: {
     openExternal: (url: string) => ipcRenderer.invoke('shell:openExternal', { url })
   },
   auth: {
-    login: (phone) => ipcRenderer.invoke('jz:auth:login', { phone }),
+    login: (phone, password) => ipcRenderer.invoke('jz:auth:login', { phone, password }),
+    plans: () => ipcRenderer.invoke('jz:plan:list'),
+    buy: (planId: number) => ipcRenderer.invoke('jz:plan:buy', { planId }),
     logout: () => ipcRenderer.invoke('jz:auth:logout'),
     session: () => ipcRenderer.invoke('jz:auth:session'),
     updateProfile: (payload) => ipcRenderer.invoke('jz:auth:updateProfile', payload)
+  },
+  dashboard: {
+    get: () => ipcRenderer.invoke('jz:dashboard:get')
   },
   sites: {
     list: () => ipcRenderer.invoke('jz:sites:list'),
@@ -37,9 +43,14 @@ const electronAPI: ElectronAPI = {
   build: {
     getPhase: () => ipcRenderer.invoke('jz:build:getPhase'),
     setPhase: (phase: BuildPhase) => ipcRenderer.invoke('jz:build:setPhase', { phase }),
+    getDevMode: () => ipcRenderer.invoke('jz:build:getDevMode'),
+    setDevMode: (mode: DevMode) => ipcRenderer.invoke('jz:build:setDevMode', { mode }),
+    startDev: () => ipcRenderer.invoke('jz:build:startDev'),
     messages: (phase) => ipcRenderer.invoke('jz:build:messages', { phase }),
     panel: () => ipcRenderer.invoke('jz:build:panel'),
     savePanel: (panel: NeedPanelState) => ipcRenderer.invoke('jz:build:savePanel', { panel }),
+    wechatQr: () => ipcRenderer.invoke('jz:build:wechatQr'),
+    saveWechatQr: (data: string, chat?: boolean) => ipcRenderer.invoke('jz:build:saveWechatQr', { data, chat }),
     chat: (payload) => ipcRenderer.invoke('jz:build:chat', payload),
     startProto: () => ipcRenderer.invoke('jz:build:startProto'),
     repairProto: () => ipcRenderer.invoke('jz:build:repairProto'),
@@ -49,6 +60,11 @@ const electronAPI: ElectronAPI = {
       ipcRenderer.invoke('jz:build:savePrototypePage', payload),
     appendNeedChange: (payload: { kind: 'proto' | 'dev'; line: string }) =>
       ipcRenderer.invoke('jz:build:appendNeedChange', payload),
+    onDevWork: (handler: (work: DevWork) => void) => {
+      const listener = (_e: Electron.IpcRendererEvent, work: DevWork) => handler(work)
+      ipcRenderer.on('jz:build:devWork', listener)
+      return () => ipcRenderer.removeListener('jz:build:devWork', listener)
+    },
     onProtoWork: (handler: (work: ProtoWork) => void) => {
       const listener = (_e: Electron.IpcRendererEvent, work: ProtoWork) => handler(work)
       ipcRenderer.on('jz:build:protoWork', listener)
@@ -61,7 +77,11 @@ const electronAPI: ElectronAPI = {
       return () => ipcRenderer.removeListener('jz:build:chatPush', listener)
     },
     updatePalette: (payload) => ipcRenderer.invoke('jz:build:updatePalette', payload),
-    updateSelectedSwatch: (payload) => ipcRenderer.invoke('jz:build:updateSelectedSwatch', payload)
+    updateSelectedSwatch: (payload) => ipcRenderer.invoke('jz:build:updateSelectedSwatch', payload),
+    localSiteStatus: () => ipcRenderer.invoke('jz:build:localSiteStatus'),
+    setupLocalSite: () => ipcRenderer.invoke('jz:build:setupLocalSite'),
+    downloadSource: () => ipcRenderer.invoke('jz:build:downloadSource'),
+    installSite: () => ipcRenderer.invoke('jz:build:installSite')
   },
   model: {
     list: () => ipcRenderer.invoke('jz:model:list'),
@@ -75,8 +95,8 @@ const electronAPI: ElectronAPI = {
       ipcRenderer.invoke('jz:workspace:write', payload)
   },
   tour: {
-    get: () => ipcRenderer.invoke('jz:tour:get'),
-    complete: () => ipcRenderer.invoke('jz:tour:complete'),
+    get: (phone: string) => ipcRenderer.invoke('jz:tour:get', phone),
+    complete: (phone: string) => ipcRenderer.invoke('jz:tour:complete', phone),
     reset: () => ipcRenderer.invoke('jz:tour:reset')
   },
   localenv: {
@@ -99,6 +119,26 @@ const electronAPI: ElectronAPI = {
     remove: (payload) => ipcRenderer.invoke('jz:server:remove', payload),
     test: (payload) => ipcRenderer.invoke('jz:server:test', payload),
     localAddress: () => ipcRenderer.invoke('jz:server:localAddress')
+  },
+  deploy: {
+    check: (payload) => ipcRenderer.invoke('jz:deploy:check', payload),
+    run: (payload) => ipcRenderer.invoke('jz:deploy:run', payload),
+    last: () => ipcRenderer.invoke('jz:deploy:last'),
+    onProgress: (handler) => {
+      const listener = (_e: unknown, steps: unknown) => handler(steps as never)
+      ipcRenderer.on('jz:deploy:progress', listener)
+      return () => ipcRenderer.removeListener('jz:deploy:progress', listener)
+    }
+  },
+  upgrade: {
+    snapshot: (refresh?: boolean) => ipcRenderer.invoke('jz:upgrade:snapshot', { refresh: Boolean(refresh) }),
+    gate: () => ipcRenderer.invoke('jz:upgrade:gate'),
+    install: (id: number) => ipcRenderer.invoke('jz:upgrade:install', { id }),
+    onProgress: (handler: (progress: UpgradeProgress) => void) => {
+      const listener = (_e: Electron.IpcRendererEvent, progress: UpgradeProgress) => handler(progress)
+      ipcRenderer.on('jz:upgrade:progress', listener)
+      return () => ipcRenderer.removeListener('jz:upgrade:progress', listener)
+    }
   },
   preview: {
     config: () => ipcRenderer.invoke('jz:preview:config'),

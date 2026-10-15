@@ -1,7 +1,8 @@
 import type { ProfileUpdate, StubUser } from '../../electron/preload/api'
 
-export async function login(phone: string): Promise<StubUser> {
-  const res = await window.electronAPI.auth.login(phone)
+export async function login(phone: string, password: string): Promise<StubUser> {
+  const res = await window.electronAPI.auth.login(phone, password)
+  if (!res.ok) throw new Error(res.message)
   return res.data
 }
 

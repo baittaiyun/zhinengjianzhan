@@ -16,11 +16,19 @@ function empty(): EnvStore {
   return { selectedId: null, paths: {} }
 }
 
+/** 旧版建站智脑存的环境选择，新版第一次读时搬过来 */
+function legacyPath(): string {
+  return path.join(path.dirname(app.getPath('userData')), 'jianzhan-zhiniao', 'environment.json')
+}
+
 export function loadEnvStore(): EnvStore {
+  const legacy = !fs.existsSync(storePath()) && legacyPath() !== storePath() && fs.existsSync(legacyPath())
   try {
-    const raw = JSON.parse(fs.readFileSync(storePath(), 'utf-8')) as Partial<EnvStore>
+    const raw = JSON.parse(fs.readFileSync(legacy ? legacyPath() : storePath(), 'utf-8')) as Partial<EnvStore>
     const selectedId = raw.selectedId === 'bt' || raw.selectedId === 'xp' ? raw.selectedId : null
-    return { selectedId, paths: raw.paths && typeof raw.paths === 'object' ? raw.paths : {} }
+    const store = { selectedId, paths: raw.paths && typeof raw.paths === 'object' ? raw.paths : {} }
+    if (legacy) saveEnvStore(store)
+    return store
   } catch {
     return empty()
   }

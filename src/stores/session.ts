@@ -12,8 +12,8 @@ export const useSessionStore = defineStore('session', () => {
     ready.value = true
   }
 
-  async function login(phone: string): Promise<void> {
-    user.value = await authApi.login(phone)
+  async function login(phone: string, password: string): Promise<void> {
+    user.value = await authApi.login(phone, password)
   }
 
   async function logout(): Promise<void> {

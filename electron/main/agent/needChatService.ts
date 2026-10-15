@@ -1,3 +1,6 @@
+import fs from 'fs'
+import { usageJson } from '../dashboard/usageLedger'
+import path from 'path'
 import { readChatCredential } from '../model/ModelConfigService'
 import { chatBody, modelFetch, toApiMessages, type ApiMessage } from '../model/chatRequest'
 import { enrichPaletteTitles } from '../../../src/utils/paletteTitles'
@@ -6,15 +9,18 @@ import {
   applyStageSpec,
   mergePanel,
   nextMessageId,
+  readDevProgress,
+  readLocalSite,
   readMessages,
   readPanel,
+  writeDevProgress,
   matchIndustry,
   type BuildChatPhase,
   type ChatMsg,
   type NeedPanelState
 } from './buildSession'
 import { panelFactAnswer, spokenKeepsFacts } from './panelFact'
-import { asPanel, outcomeFromComplete, imageRequestsFromData } from './needOutcomeParse'
+import { asPanel, outcomeFromComplete, imageRequestsFromData, wishesFromText } from './needOutcomeParse'
 import {
   REPLY_FORMAT,
   THINK_LANG,
@@ -22,7 +28,12 @@ import {
   firstScreenOverdue,
   systemPrompt
 } from './needChatPrompt'
-import { queueProtoEditFromChat, protoEditAckText } from '../build/ProtoEditService'
+import { applyWechatFromChat, queueProtoEditFromChat, protoEditAckText } from '../build/ProtoEditService'
+import { resumeFinished, runDevAdmin } from '../build/DevJzService'
+import { hardcodedOnDisk, prototypeOnDisk, runDevBuild } from '../build/DevBuildService'
+import { emitDevWork } from '../build/devWork'
+import { downloadLocalSource, setupLocalSite } from '../build/LocalSiteService'
+import { stopProtoImageJobs } from '../build/ProtoDesignService'
 import {
   applyChatExtras,
   attachFixedStylePalettes,
@@ -44,12 +55,22 @@ import { attachChatImages, ensureFirstScreenImages, hideFirstScreenDesignerTalk 
 import { parseNeedDocs, type NeedDocFile } from './needDocParse'
 import type { ChatPalette } from './buildSession'
 
+function chatSlot(phase: BuildChatPhase): 'need' | 'design' | 'code' {
+  if (phase === 'dev') return 'code'
+  if (phase === 'proto') return 'design'
+  return 'need'
+}
+
+function chatTimeout(phase: BuildChatPhase): number {
+  return phase === 'need' ? 180_000 : 600_000
+}
+
 async function complete(
   phase: BuildChatPhase,
   history: ChatMsg[],
   options?: { think?: boolean; maxTokens?: number }
 ): Promise<{ content: string; think: string }> {
-  const cred = readChatCredential(phase === 'proto' ? 'design' : 'need')
+  const cred = readChatCredential(chatSlot(phase))
   const panel = readPanel()
   const system: ApiMessage = { role: 'system', content: systemPrompt(phase, panel) }
   const ask = async (fillMissingThink: boolean) => {
@@ -65,14 +86,22 @@ async function complete(
           maxTokens: options?.maxTokens
         })
       )
-    })
-    const body = (await res.json().catch(() => ({}))) as {
+    }, chatTimeout(phase))
+    const body = (await usageJson(res, chatSlot(phase))) as {
       error?: { message?: string }
       choices?: { message?: { content?: string; reasoning_content?: string } }[]
     }
     return { res, body }
   }
-  let { res, body } = await ask(false)
+  let asked: { res: Response; body: { error?: { message?: string }; choices?: { message?: { content?: string; reasoning_content?: string } }[] } }
+  try {
+    asked = await ask(false)
+  } catch (error) {
+    const text = error instanceof Error ? error.message : ''
+    if (phase === 'need' || !text.includes('还没写完')) throw error
+    asked = await ask(false)
+  }
+  let { res, body } = asked
   const missingThink = !res.ok && /reasoning_content/i.test(body.error?.message || '')
   if (missingThink) ({ res, body } = await ask(true))
   if (!res.ok) throw new Error(body.error?.message || `模型接口返回 ${res.status}`)
@@ -104,7 +133,7 @@ async function speakPanelFacts(question: string, facts: string): Promise<string>
       )
     )
   })
-  const body = (await res.json().catch(() => ({}))) as {
+  const body = (await usageJson(res, 'need')) as {
     choices?: { message?: { content?: string } }[]
   }
   const spoken = body.choices?.[0]?.message?.content?.trim() || ''
@@ -134,7 +163,7 @@ async function completePalettes(
     },
     body: JSON.stringify(chatBody(cred.url, cred.model, [system, prompt], { maxTokens: 700, think: false }))
   })
-  const body = (await res.json().catch(() => ({}))) as {
+  const body = (await usageJson(res, 'need')) as {
     error?: { message?: string }
     choices?: { message?: { content?: string; reasoning_content?: string } }[]
   }
@@ -175,7 +204,7 @@ async function completeFirstScreen(phase: BuildChatPhase, panel: NeedPanelState)
     },
     body: JSON.stringify(chatBody(cred.url, cred.model, [system, prompt], { think: true }))
   })
-  const body = (await res.json().catch(() => ({}))) as {
+  const body = (await usageJson(res, 'need')) as {
     error?: { message?: string }
     choices?: { message?: { content?: string; reasoning_content?: string } }[]
   }
@@ -188,11 +217,101 @@ async function completeFirstScreen(phase: BuildChatPhase, panel: NeedPanelState)
   return parsed
 }
 
+async function sendDevChat(text: string): Promise<{ message: ChatMsg; panel: NeedPanelState }> {
+  const existing = readMessages('dev')
+  const user: ChatMsg = { id: nextMessageId(existing), role: 'user', text: text.trim() }
+  if (!user.text) throw new Error('请先写一句话')
+  const history: ChatMsg[] = [...existing, user]
+  const raw = await complete('dev', history, { think: false, maxTokens: 600 })
+  const spoken = raw.content.split(/```|<!DOCTYPE|<html/i)[0].trim()
+  const message: ChatMsg = {
+    id: nextMessageId(history),
+    role: 'ai',
+    text: spoken || '我按确认过的需求和原型来。你直接说要改哪一页。'
+  }
+  if (raw.think) message.reasoning = raw.think
+  appendMessages('dev', [user, message])
+  return { message, panel: readPanel() }
+}
+
+let devKickoff: Promise<{ message: ChatMsg; panel: NeedPanelState }> | null = null
+
+export function startDevKickoff(): Promise<{ message: ChatMsg; panel: NeedPanelState }> {
+  if (!devKickoff) {
+    devKickoff = runDevKickoff().finally(() => {
+      devKickoff = null
+    })
+  }
+  return devKickoff
+}
+
+function devMessage(text: string): { message: ChatMsg; panel: NeedPanelState } {
+  const message: ChatMsg = {
+    id: nextMessageId(readMessages('dev')),
+    role: 'ai',
+    text
+  }
+  appendMessages('dev', [message])
+  return { message, panel: readPanel() }
+}
+
+async function runDevKickoff(): Promise<{ message: ChatMsg; panel: NeedPanelState }> {
+  stopProtoImageJobs()
+  try {
+    let site = readLocalSite()
+    const installed = (root: string) =>
+      fs.existsSync(path.join(root, 'application', 'admin', 'command', 'Install', 'install.lock'))
+    if (!site?.root || !installed(site.root)) {
+      emitDevWork({ coding: true, file: '', files: [], note: '安装中' })
+      if (!site?.root || !fs.existsSync(site.root)) await setupLocalSite()
+      await downloadLocalSource()
+      site = readLocalSite()
+    }
+    const progress = site?.root ? resumeFinished(site.root, readDevProgress()) : readDevProgress()
+    writeDevProgress(progress)
+    let hardcoded: { page: string; words: string[] }[] = []
+    if (!site?.root || !prototypeOnDisk(site.root)) {
+      emitDevWork({ coding: true, file: '', files: [], note: '开发中' })
+      const built = await runDevBuild()
+      hardcoded = built.hardcoded || []
+      writeDevProgress({ ...readDevProgress(), copied: true })
+    } else {
+      hardcoded = hardcodedOnDisk(site.root)
+    }
+    const admin = await runDevAdmin(readDevProgress().finished, hardcoded)
+    writeDevProgress({ copied: true, finished: admin.finished, done: admin.done })
+    emitDevWork({
+      coding: false,
+      file: admin.files[admin.files.length - 1] || '',
+      files: admin.files,
+      note: admin.done ? '' : admin.summary.replace(/^还没开发完成。?/, '') || '还没开发完成',
+      done: admin.done
+    })
+    const message: ChatMsg = {
+      id: nextMessageId(readMessages('dev')),
+      role: 'ai',
+      text: admin.summary
+    }
+    appendMessages('dev', [message])
+    return { message, panel: readPanel() }
+  } catch (error) {
+    emitDevWork({ coding: false, file: '', files: [], note: '' })
+    const message: ChatMsg = {
+      id: nextMessageId([]),
+      role: 'ai',
+      text: error instanceof Error ? error.message : '开发写文件失败'
+    }
+    appendMessages('dev', [message])
+    return { message, panel: readPanel() }
+  }
+}
+
 export async function sendBuildChat(
   phase: BuildChatPhase,
   text: string,
   files: NeedDocFile[] = []
 ): Promise<{ message: ChatMsg; panel: NeedPanelState }> {
+  if (phase === 'dev') return sendDevChat(text)
   const existing = readMessages(phase)
   const parsedDocs = files.length ? await parseNeedDocs(files) : null
   const user: ChatMsg = {
@@ -236,6 +355,19 @@ export async function sendBuildChat(
         id: nextMessageId([...existing, user]),
         role: 'ai',
         text: protoEditAckText(user.text)
+      }
+      appendMessages(phase, [message])
+      return { message, panel: readPanel() }
+    }
+    const wx = applyWechatFromChat(user.text)
+    if (wx) {
+      const message: ChatMsg = {
+        id: nextMessageId([...existing, user]),
+        role: 'ai',
+        text:
+          wx === 'on'
+            ? '好，每一页右下角、返回顶部上面都加上了微信客服按钮（微信官方图标），鼠标放上去会弹出二维码卡片。二维码现在是占位，开发时换成后台站点设置里的二维码。'
+            : '好，每一页右下角的微信客服按钮都去掉了，返回顶部和进场动效还在。'
       }
       appendMessages(phase, [message])
       return { message, panel: readPanel() }
@@ -302,6 +434,13 @@ export async function sendBuildChat(
 
   let patch = asPanel(parsed.data)
   patch = reconcilePaletteSubmission(history, parsed.data, patch)
+  if (phase === 'need' && !patch?.must?.length && !patch?.mustNot?.length) {
+    const said = wishesFromText(user.text)
+    if (said.must.length || said.mustNot.length) {
+      console.warn('[need] AI 没交要与不要清单，按原话补上', said)
+      patch = { ...(patch || {}), ...(said.must.length ? { must: said.must } : {}), ...(said.mustNot.length ? { mustNot: said.mustNot } : {}) }
+    }
+  }
   if (patch) {
     if (patch.industry) patch.industry = matchIndustry(patch.industry)
     mergePanel(patch)
@@ -340,7 +479,7 @@ async function recordProtoNeedChange(userText: string, designerText: string): Pr
     },
     body: JSON.stringify(chatBody(cred.url, cred.model, [system, ask], { think: false, maxTokens: 800 }))
   })
-  const body = (await res.json().catch(() => ({}))) as {
+  const body = (await usageJson(res, 'need')) as {
     choices?: { message?: { content?: string; reasoning_content?: string } }[]
   }
   const content = body.choices?.[0]?.message?.content?.trim() || ''
@@ -364,7 +503,7 @@ export async function pingModelSlot(slot: 'need' | 'design' | 'code'): Promise<s
       chatBody(cred.url, cred.model, [{ role: 'user', content: '回复一个字：好' }], { maxTokens: 64, think: false })
     )
   })
-  const body = (await res.json().catch(() => ({}))) as { error?: { message?: string } }
+  const body = (await usageJson(res, slot)) as { error?: { message?: string } }
   if (!res.ok) throw new Error(body.error?.message || `模型接口返回 ${res.status}`)
   return '接口通了'
 }

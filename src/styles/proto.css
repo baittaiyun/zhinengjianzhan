@@ -39,13 +39,14 @@ button{font-family:inherit;}
 .winbar .stub-tag{
   font-size:11px;color:var(--brand-deep);background:var(--brand-soft);padding:2px 8px;border-radius:10px;margin-left:8px;
 }
-.winbar .win-btns{margin-left:auto;display:flex;}
+.winbar .win-btns{margin-left:auto;display:flex;align-self:flex-end;margin-bottom:1px;}
 .winbar .win-btns button,
 .win-float .win-btns button{
   width:46px;height:40px;border:none;background:transparent;color:#5B6B82;cursor:pointer;
   display:flex;align-items:center;justify-content:center;
 }
-.win-float .win-btns button{height:40px;}
+.winbar .win-btns button,
+.win-float .win-btns button{height:34px;}
 .winbar .win-btns button svg,
 .win-float .win-btns button svg{width:10px;height:10px;display:block;}
 .winbar .win-btns button:hover,
@@ -60,12 +61,12 @@ button{font-family:inherit;}
 }
 .winbar.web .cap{font-size:12px;color:var(--sub);margin-left:8px;}
 .win-float{
-  position:absolute;top:0;right:0;z-index:50;height:40px;display:flex;align-items:center;
+  position:absolute;top:6px;right:4px;z-index:50;height:34px;display:flex;align-items:center;
   -webkit-app-region:no-drag;
 }
 .win-float .win-btns{display:flex;}
 .drag-top{
-  position:absolute;top:0;left:0;right:138px;height:40px;z-index:30;
+  position:absolute;top:0;left:0;right:142px;height:40px;z-index:30;
   -webkit-app-region:drag;-webkit-user-select:none;user-select:none;
 }
 .page-head,.toolbar{padding-right:138px;}
@@ -120,7 +121,9 @@ h4.sec-title{font-size:15px;font-weight:700;}
 .appnav .an-item .ti{width:16px;height:16px;flex:0 0 16px;}
 .appnav .an-item.on{background:var(--sidebar-active);color:var(--brand-light);font-weight:600;}
 .appnav .an-item:hover{background:rgba(255,255,255,.06);color:var(--sidebar-fg);}
-.appnav .an-me{margin-top:auto;border-top:1px solid var(--sidebar-border);padding:12px 10px 0;display:flex;align-items:center;gap:9px;font-size:12px;-webkit-app-region:no-drag;}
+.appnav .an-upgrade{margin-top:auto;}
+.appnav .an-dot{margin-left:auto;width:7px;height:7px;border-radius:50%;background:#F87171;flex:0 0 7px;}
+.appnav .an-me{margin-top:8px;border-top:1px solid var(--sidebar-border);padding:12px 10px 0;display:flex;align-items:center;gap:9px;font-size:12px;-webkit-app-region:no-drag;}
 .appnav .an-me .avatar{width:28px;height:28px;border-radius:50%;background:#1F1F1F;display:flex;align-items:center;justify-content:center;color:var(--brand-light);font-size:12px;font-weight:600;}
 
 .flow{display:flex;align-items:center;}

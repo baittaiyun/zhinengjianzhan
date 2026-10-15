@@ -1,90 +1,122 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { openExternal } from '@/api/shell'
 import { listServers } from '@/api/server'
+import { checkDeploy, listDeploys, onDeployProgress, runDeploy } from '@/api/deploy'
 import { filterDeployServers, type DeployServer } from '@/components/build/deploy-servers'
+import type { DeployCheck, DeployLast, DeployResult, DeployStep } from '../../../electron/preload/api'
 
-type StepState = 'done' | 'now' | 'wait'
 type DeployPhase = 'config' | 'running'
 
-type DeployStep = {
-  id: string
-  label: string
-  detail: string
-  state: StepState
-}
-
 const router = useRouter()
+const emit = defineEmits<{ 'switch-site': [] }>()
 const servers = ref<DeployServer[]>([])
 
 const phase = ref<DeployPhase>('config')
 const selectedServerId = ref('')
-const domain = ref('www.btyun.com')
+const domain = ref('')
 const serverQuery = ref('')
+const checking = ref(false)
+const check = ref<DeployCheck | null>(null)
+const checkError = ref('')
+const running = ref(false)
+const deployError = ref('')
+const result = ref<DeployResult | null>(null)
+const steps = ref<DeployStep[]>([])
+const history = ref<DeployLast[]>([])
+const showPass = ref(false)
+let offProgress: (() => void) | null = null
 
 const selectedServer = computed(() => servers.value.find((s) => s.id === selectedServerId.value))
+const lastHere = computed(() => history.value.find((h) => h.serverId === selectedServerId.value))
 const filteredServers = computed(() => filterDeployServers(serverQuery.value, servers.value))
 const serverTotal = computed(() => servers.value.length)
-const canStart = computed(() => Boolean(selectedServer.value?.status === 'ok' && domain.value.trim()))
+const canStart = computed(() =>
+  Boolean(selectedServer.value?.status === 'ok' && domain.value.trim() && check.value?.ok && !checking.value && !running.value)
+)
 
 const target = computed(() => ({
   server: selectedServer.value?.name ?? '未选择',
   domain: domain.value.trim() || '—',
-  php: 'PHP 8.2',
-  files: 128
+  php: 'PHP 7.4'
 }))
 
-function buildSteps(): DeployStep[] {
-  const d = target.value.domain
-  return [
-    { id: 'site', label: '创建网站并绑定 PHP 8.2', detail: `站点目录 /www/wwwroot/${d}`, state: 'wait' },
-    { id: 'upload', label: '上传站点文件（128 个）', detail: 'application、public、vendor 等', state: 'wait' },
-    { id: 'db', label: '建库并导入 SQL', detail: 'site.sql · 12 张表', state: 'wait' },
-    { id: 'rewrite', label: '配置运行目录与伪静态', detail: '运行目录 public/ · ThinkPHP 规则', state: 'wait' },
-    { id: 'ssl', label: '申请 SSL 证书', detail: "Let's Encrypt · 自动续期", state: 'wait' },
-    { id: 'bind', label: '绑定域名并验证', detail: 'HTTPS 跳转 · 可访问性检测', state: 'wait' }
-  ]
-}
-
-const steps = ref<DeployStep[]>(buildSteps())
-
-const doneCount = computed(() => steps.value.filter((s) => s.state === 'done').length)
-const progress = computed(() => Math.round((doneCount.value / steps.value.length) * 100))
+const doneCount = computed(() => steps.value.filter((s) => s.state === 'done' || s.state === 'warn').length)
+const progress = computed(() => (steps.value.length ? Math.round((doneCount.value / steps.value.length) * 100) : 0))
 const currentStep = computed(() => steps.value.find((s) => s.state === 'now'))
-const siteUrl = computed(() => `https://${target.value.domain}`)
-const adminUrl = computed(() => `https://${target.value.domain}/admin`)
+const siteUrl = computed(() => result.value?.siteUrl || `https://${target.value.domain}`)
+const adminUrl = computed(() => result.value?.adminUrl || '')
 
 function openUrl(url: string) {
   void openExternal(url)
+}
+
+function fmtTime(iso: string) {
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString('zh-CN', { hour12: false })
+}
+
+async function loadHistory() {
+  try {
+    history.value = await listDeploys()
+  } catch {
+    history.value = []
+  }
+  if (!domain.value.trim() && lastHere.value) domain.value = lastHere.value.domain
 }
 
 function goServers() {
   router.push('/servers')
 }
 
+async function runCheck() {
+  if (!selectedServer.value || selectedServer.value.status !== 'ok') return
+  checking.value = true
+  check.value = null
+  checkError.value = ''
+  try {
+    check.value = await checkDeploy(selectedServerId.value)
+  } catch (error) {
+    checkError.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    checking.value = false
+  }
+}
+
 function pickServer(id: string) {
   const srv = servers.value.find((row) => row.id === id)
   if (!srv || srv.status !== 'ok') return
   selectedServerId.value = id
+  if (lastHere.value) domain.value = lastHere.value.domain
+  void runCheck()
 }
 
-function startDeploy() {
+async function startDeploy() {
   if (!canStart.value) return
-  steps.value = buildSteps()
-  if (steps.value[0]) steps.value[0].state = 'now'
   phase.value = 'running'
+  running.value = true
+  deployError.value = ''
+  result.value = null
+  steps.value = []
+  offProgress?.()
+  offProgress = onDeployProgress((list) => {
+    steps.value = list
+  })
+  try {
+    result.value = await runDeploy(selectedServerId.value, domain.value)
+  } catch (error) {
+    deployError.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    running.value = false
+    void loadHistory()
+  }
 }
 
-function showDemoProgress() {
-  selectedServerId.value = servers.value[0]?.id ?? ''
-  domain.value = 'www.btyun.com'
-  steps.value = buildSteps().map((step, index) => {
-    if (index < 4) return { ...step, state: 'done' as StepState }
-    if (index === 4) return { ...step, state: 'now' as StepState }
-    return step
-  })
-  phase.value = 'running'
+function backToConfig() {
+  if (running.value) return
+  phase.value = 'config'
+  void runCheck()
 }
 
 onMounted(async () => {
@@ -92,16 +124,28 @@ onMounted(async () => {
     servers.value = await listServers()
     const firstOk = servers.value.find((row) => row.status === 'ok')
     selectedServerId.value = firstOk?.id ?? servers.value[0]?.id ?? ''
+    await loadHistory()
+    const last = lastHere.value
+    if (last?.steps.length) {
+      steps.value = last.steps
+      result.value = { siteUrl: last.siteUrl, adminUrl: last.adminUrl, first: false, warnings: last.warnings }
+      phase.value = 'running'
+      return
+    }
+    void runCheck()
   } catch {
     servers.value = []
   }
 })
+
+onBeforeUnmount(() => offProgress?.())
 </script>
 
 <template>
   <div class="deploy-page">
     <div class="scroll thin-scroll">
       <div class="page-head">
+        <button type="button" class="link-btn head-switch" @click="emit('switch-site')">切换站点</button>
         <h2>上线部署</h2>
         <p class="sub">
           {{
@@ -113,6 +157,25 @@ onMounted(async () => {
       </div>
 
       <div v-if="phase === 'config'" class="config-wrap">
+        <section v-if="lastHere" class="block live-card">
+          <div class="block-head">
+            <h3>已上线</h3>
+            <span class="live-time">上次上线 {{ fmtTime(lastHere.at) }}</span>
+          </div>
+          <dl class="live-kv">
+            <div><dt>前台</dt><dd><a :href="lastHere.siteUrl" class="url" @click.prevent="openUrl(lastHere.siteUrl)">{{ lastHere.siteUrl }}</a></dd></div>
+            <div v-if="lastHere.adminUrl"><dt>后台</dt><dd><a :href="lastHere.adminUrl" class="url" @click.prevent="openUrl(lastHere.adminUrl)">{{ lastHere.adminUrl }}</a></dd></div>
+            <div v-if="lastHere.adminUser"><dt>账号</dt><dd>{{ lastHere.adminUser }}</dd></div>
+            <div v-if="lastHere.adminPass">
+              <dt>密码</dt>
+              <dd>
+                {{ showPass ? lastHere.adminPass : '••••••••' }}
+                <button type="button" class="link-btn" @click="showPass = !showPass">{{ showPass ? '隐藏' : '显示' }}</button>
+              </dd>
+            </div>
+          </dl>
+        </section>
+
         <div class="config-grid">
           <section class="block config-main">
             <div class="block-head">
@@ -182,17 +245,30 @@ onMounted(async () => {
               <dl class="kv">
                 <div><dt>服务器</dt><dd>{{ selectedServer?.name ?? '—' }}</dd></div>
                 <div><dt>域名</dt><dd>{{ domain.trim() || '—' }}</dd></div>
-                <div><dt>运行环境</dt><dd>PHP 8.2</dd></div>
-                <div><dt>待发布</dt><dd>128 个文件</dd></div>
+                <div><dt>运行环境</dt><dd>PHP 7.4</dd></div>
               </dl>
+            </section>
+
+            <section class="block checklist">
+              <h3>上线前自检</h3>
+              <p v-if="checking" class="fld-hint">正在检查宝塔权限和服务器环境…</p>
+              <p v-else-if="checkError" class="fld-hint err">{{ checkError }}</p>
+              <template v-else-if="check">
+                <p v-if="check.ok" class="fld-hint">权限和环境都齐了，可以上线</p>
+                <ul v-else class="check-list bad">
+                  <li v-for="m in check.missing" :key="m">缺少权限：{{ m }}</li>
+                  <li v-for="n in check.notes" :key="n">{{ n }}</li>
+                </ul>
+              </template>
+              <button type="button" class="link-btn" :disabled="checking || !selectedServer" @click="runCheck">重新自检</button>
             </section>
 
             <section class="block checklist">
               <h3>上线将自动完成</h3>
               <ul class="check-list">
                 <li>创建网站并绑定 PHP</li>
-                <li>上传站点文件与 vendor</li>
-                <li>建库导入 SQL</li>
+                <li>打包站点文件和数据库并上传</li>
+                <li>解压、导入数据、设置 www 权限</li>
                 <li>配置伪静态与运行目录</li>
                 <li>申请 SSL 并绑定域名</li>
               </ul>
@@ -203,7 +279,6 @@ onMounted(async () => {
         <footer class="config-foot">
           <p class="foot-tip">服务器在左侧栏「服务器」接入 · 需已连接宝塔 MCP</p>
           <div class="foot-actions">
-            <button type="button" class="ghost-link" @click="showDemoProgress">查看演示进度</button>
             <button type="button" class="btn btn-primary deploy-go" :disabled="!canStart" @click="startDeploy">
               开始上线
             </button>
@@ -254,6 +329,8 @@ onMounted(async () => {
                     <strong>{{ step.label }}</strong>
                     <span v-if="step.state === 'done'" class="badge b-ok">完成</span>
                     <span v-else-if="step.state === 'now'" class="badge b-info">进行中</span>
+                    <span v-else-if="step.state === 'warn'" class="badge b-warn">需留意</span>
+                    <span v-else-if="step.state === 'fail'" class="badge b-err">失败</span>
                     <span v-else class="badge b-gray">等待</span>
                   </div>
                   <p class="detail">{{ step.detail }}</p>
@@ -269,7 +346,6 @@ onMounted(async () => {
                 <div><dt>服务器</dt><dd>{{ target.server }}</dd></div>
                 <div><dt>域名</dt><dd>{{ target.domain }}</dd></div>
                 <div><dt>运行环境</dt><dd>{{ target.php }}</dd></div>
-                <div><dt>文件数</dt><dd>{{ target.files }} 个</dd></div>
               </dl>
             </section>
 
@@ -281,21 +357,18 @@ onMounted(async () => {
               </div>
               <div class="url-row">
                 <span class="url-label">后台</span>
-                <a :href="adminUrl" class="url muted-link" @click.prevent>{{ adminUrl }}</a>
+                <a v-if="adminUrl" :href="adminUrl" class="url" @click.prevent="openUrl(adminUrl)">{{ adminUrl }}</a>
+                <span v-else class="url muted-link">上线完成后显示</span>
               </div>
               <p class="access-note">
-                {{ progress < 100 ? 'SSL 与域名验证完成后即可访问' : '站点已上线，可直接打开' }}
+                {{ result ? '站点已上线，可直接打开' : running ? '上线完成后即可访问' : '上线没有完成' }}
               </p>
               <div class="actions">
-                <button type="button" class="btn btn-primary btn-sm" :disabled="progress < 100" @click="openUrl(siteUrl)">
+                <button type="button" class="btn btn-primary btn-sm" :disabled="!result" @click="openUrl(siteUrl)">
                   打开网站
                 </button>
-                <button
-                  type="button"
-                  class="btn btn-default btn-sm"
-                  @click="router.push({ path: '/sites/versions', query: { site: 'btyun' } })"
-                >
-                  版本记录
+                <button type="button" class="btn btn-default btn-sm" :disabled="running" @click="backToConfig">
+                  返回修改
                 </button>
               </div>
             </section>
@@ -305,7 +378,9 @@ onMounted(async () => {
     </div>
 
     <footer v-if="phase !== 'config'" class="foot">
-      <p class="foot-note">演示数据：真实环境将调用宝塔 MCP 逐步执行</p>
+      <p v-if="deployError" class="foot-note err">上线失败：{{ deployError }}</p>
+      <p v-else-if="result?.warnings.length" class="foot-note">{{ result.warnings.join('；') }}</p>
+      <p v-else class="foot-note">{{ running ? '正在通过宝塔 MCP 逐步执行，请不要关闭建站智脑' : '上线完成' }}</p>
     </footer>
   </div>
 </template>
@@ -316,7 +391,17 @@ onMounted(async () => {
   flex:1;min-height:0;overflow:auto;padding:20px 24px 12px;
   display:flex;flex-direction:column;
 }
-.page-head{flex:0 0 auto;margin-bottom:16px;}
+.scroll > *{width:100%;max-width:1180px;margin-left:auto;margin-right:auto;}
+.page-head{flex:0 0 auto;margin-bottom:16px;position:relative;}
+.head-switch{position:absolute;right:0;top:2px;}
+.live-card{padding:14px 18px;margin-bottom:12px;}
+.live-card .block-head h3{margin:0;}
+.live-time{font-size:12px;color:var(--muted);}
+.live-kv{display:flex;flex-wrap:wrap;gap:10px 36px;}
+.live-kv > div{flex:0 0 auto;max-width:100%;}
+.live-kv dt{font-size:11px;color:var(--muted);margin-bottom:3px;}
+.live-kv dd{margin:0;font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;}
+.live-kv .url{word-break:normal;white-space:nowrap;}
 .page-head h2{font-size:17px;font-weight:800;margin-bottom:4px;}
 .sub{font-size:12px;color:var(--sub);}
 
@@ -503,4 +588,9 @@ onMounted(async () => {
   .config-foot{flex-direction:column;align-items:stretch;}
   .foot-actions{justify-content:flex-end;}
 }
+.badge.b-warn{background:#fff4e0;color:#b26a00;}
+.badge.b-err{background:#fdecea;color:#c62828;}
+.err{color:#c62828;}
+.check-list.bad li{color:#c62828;}
+.check-list.bad li::before{background:#fdecea;border-color:#c62828;}
 </style>

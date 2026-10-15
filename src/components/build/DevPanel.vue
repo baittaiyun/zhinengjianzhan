@@ -1,11 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import DevCodeEditor from '@/components/build/DevCodeEditor.vue'
+import ProtoDesigningAnim from '@/components/build/ProtoDesigningAnim.vue'
+import LiveStatusText from '@/components/build/LiveStatusText.vue'
+import DevPrepare from '@/components/build/DevPrepare.vue'
 import NeedChangeDialog from '@/components/build/NeedChangeDialog.vue'
-import type { NeedPanelState } from '../../../electron/preload/api'
+import type { LocalSiteStatus, NeedPanelState } from '../../../electron/preload/api'
 import { openExternal } from '@/api/shell'
+import { readWorkspaceFile } from '@/api/workspace'
+import { localSiteStatus } from '@/api/localSite'
 import { useDevFileSave } from '@/composables/useDevFileSave'
-import { DEV_LOCAL_SITE } from '@/components/build/dev-local-site'
 import {
   DEV_FILE_CODE,
   DEV_FILE_META,
@@ -14,7 +18,15 @@ import {
   type DevTreeNode
 } from './dev-files'
 
-const emit = defineEmits<{ confirm: [] }>()
+const props = defineProps<{ writing?: boolean; focusPath?: string; note?: string; devDone?: boolean }>()
+const statusLine = computed(() => props.note || '开发中')
+const emit = defineEmits<{ confirm: []; developed: [done: boolean]; 'continue-dev': [] }>()
+
+const envReady = ref(false)
+const siteStatus = ref<LocalSiteStatus | null>(null)
+const realPath = ref('')
+const realContent = ref('')
+const realLang = ref('PHP')
 
 const {
   fileContents,
@@ -35,16 +47,7 @@ const openTabs = ref<DevFileId[]>(['content-php'])
 const treeQuery = ref('')
 const searchRef = ref<HTMLInputElement | null>(null)
 
-const openDirs = ref<Set<string>>(new Set([
-  'application/',
-  'application/admin/controller/',
-  'application/index/controller/',
-  'application/index/view/',
-  'application/index/view/index/',
-  'application/index/view/common/',
-  'public/assets/css/',
-  'sql/'
-]))
+const openDirs = ref<Set<string>>(new Set())
 
 const activeMeta = computed(() => DEV_FILE_META[activeFile.value])
 const activeContent = computed({
@@ -61,8 +64,67 @@ async function openChange() {
   changeOpen.value = true
 }
 
+async function loadSite() {
+  try {
+    siteStatus.value = await localSiteStatus()
+    emit('developed', Boolean(siteStatus.value?.developed))
+  } catch (err) {
+    siteStatus.value = {
+      ready: false,
+      hasSource: false,
+      installed: false,
+      name: '',
+      host: '',
+      root: '',
+      frontUrl: '',
+      adminUrl: '',
+      adminUser: '',
+      adminPass: '',
+      developed: false,
+      envName: '',
+      note: '',
+      files: []
+    }
+    saveError.value = err instanceof Error ? err.message : '读取站点失败'
+  }
+}
+
+function langOf(rel: string) {
+  const ext = rel.split('.').pop()?.toLowerCase()
+  if (ext === 'html' || ext === 'htm') return 'HTML'
+  if (ext === 'css') return 'CSS'
+  if (ext === 'sql') return 'SQL'
+  if (ext === 'json') return 'JSON'
+  return 'PHP'
+}
+
+async function openReal(rel: string) {
+  if (!rel) return
+  realPath.value = rel
+  realLang.value = langOf(rel)
+  const res = await readWorkspaceFile(rel)
+  realContent.value = res.ok ? res.data.content : ''
+}
+
+watch(
+  () => props.focusPath,
+  (rel) => {
+    if (!rel) return
+    void loadSite().then(() => openReal(rel))
+  },
+  { immediate: true }
+)
+
+watch(
+  () => props.writing,
+  (now, prev) => {
+    if (prev && !now) void loadSite()
+  }
+)
+
 onMounted(() => {
   void initFiles()
+  void loadSite()
   void window.electronAPI.build.panel().then((res) => {
     if (res.ok) needPanel.value = res.data
   })
@@ -76,7 +138,82 @@ watch(activeFile, (next, prev) => {
   if (prev && prev !== next) flushAutoSave(prev)
 })
 
-const fileCount = computed(() => Object.keys(DEV_FILE_CODE).length)
+const realFiles = computed(() => siteStatus.value?.files || [])
+const filteredFiles = computed(() => {
+  const q = treeQuery.value.trim().toLowerCase()
+  if (!q) return realFiles.value
+  return realFiles.value.filter((rel) => rel.toLowerCase().includes(q))
+})
+
+type RealRow = { type: 'dir' | 'file'; label: string; rel: string; depth: number; key: string }
+
+type DirBucket = { dirs: Map<string, DirBucket>; files: string[] }
+
+function bucketOf(files: string[]): DirBucket {
+  const root: DirBucket = { dirs: new Map(), files: [] }
+  for (const rel of files) {
+    const dirOnly = rel.endsWith('/')
+    const parts = rel.replace(/\/$/, '').split('/')
+    let node = root
+    const last = dirOnly ? parts.length : parts.length - 1
+    for (let i = 0; i < last; i += 1) {
+      const name = parts[i]
+      let next = node.dirs.get(name)
+      if (!next) {
+        next = { dirs: new Map(), files: [] }
+        node.dirs.set(name, next)
+      }
+      node = next
+    }
+    if (!dirOnly) node.files.push(parts[parts.length - 1] || rel)
+  }
+  return root
+}
+
+function flattenBucket(node: DirBucket, prefix: string, depth: number, q: string): RealRow[] {
+  const out: RealRow[] = []
+  const dirNames = [...node.dirs.keys()].sort((a, b) => a.localeCompare(b, 'zh'))
+  for (const name of dirNames) {
+    const key = prefix ? `${prefix}/${name}` : name
+    const child = node.dirs.get(name)
+    if (!child) continue
+    const nested = flattenBucket(child, key, depth + 1, q)
+    const named = !q || name.toLowerCase().includes(q)
+    if (q && !named && !nested.length) continue
+    out.push({ type: 'dir', label: name, rel: key, depth, key })
+    if (q || openDirs.value.has(key)) out.push(...nested)
+  }
+  const files = [...node.files].sort((a, b) => a.localeCompare(b, 'zh'))
+  for (const name of files) {
+    const rel = prefix ? `${prefix}/${name}` : name
+    if (q && !rel.toLowerCase().includes(q)) continue
+    out.push({ type: 'file', label: name, rel, depth, key: rel })
+  }
+  return out
+}
+
+const realRows = computed(() => flattenBucket(bucketOf(realFiles.value), '', 0, treeQuery.value.trim().toLowerCase()))
+
+function openTopDirs(files: string[]) {
+  if (openDirs.value.size || !files.length) return
+  const next = new Set<string>()
+  for (const rel of files) {
+    const top = rel.replace(/\/$/, '').split('/')[0]
+    if (top && (rel.includes('/') || rel.endsWith('/'))) next.add(top)
+  }
+  if (next.size) openDirs.value = next
+}
+
+watch(realFiles, (files) => openTopDirs(files), { immediate: true })
+const hasSource = computed(() => Boolean(siteStatus.value?.hasSource))
+const installed = computed(() => Boolean(siteStatus.value?.installed))
+const dock = computed(() => ({
+  host: siteStatus.value?.host || '',
+  frontUrl: siteStatus.value?.frontUrl || '',
+  adminUrl: siteStatus.value?.adminUrl || '',
+  adminUser: siteStatus.value?.adminUser || '',
+  adminPass: siteStatus.value?.adminPass || ''
+}))
 
 function dirKey(node: DevTreeNode, parentPath: string) {
   return `${parentPath}${node.label}`
@@ -193,7 +330,7 @@ function matchTag(row: FileMatch) {
   return '路径'
 }
 
-const localSite = DEV_LOCAL_SITE
+const localSite = dock
 
 function openUrl(url: string) {
   void openExternal(url)
@@ -210,17 +347,23 @@ async function copyText(text: string) {
 
 <template>
   <div class="dev">
-    <header class="dev-head">
-      <span class="ai-live head-status"><span class="pulse" />AI 正在开发 · 已完成 12 个文件</span>
-      <span class="head-sub">{{ localSite.host }} · 代码就绪后可本地预览前台与后台</span>
+    <header v-if="!envReady" class="dev-head">
+      <span class="ai-live head-status"><span class="pulse" />开发前准备</span>
+      <span class="head-sub">先确认本地环境</span>
+    </header>
+    <header v-else class="dev-head">
+      <span class="ai-live head-status"><span class="pulse" /><LiveStatusText v-if="writing" :text="statusLine" /><template v-else-if="hasSource && installed">源码已在站点里</template></span>
+      <span class="head-sub">{{ localSite.host && hasSource && installed ? `${localSite.host} · 文件来自这个站点目录` : '' }}</span>
     </header>
 
-    <div class="dev-body">
+    <DevPrepare v-if="!envReady" @ready="envReady = true" />
+
+    <div v-else class="dev-body">
       <aside class="tree">
         <div class="tree-head">
           <div class="tree-head-row">
             <span class="tree-title">项目文件</span>
-            <span class="tree-count">{{ normalizedQuery ? `${searchResultCount} 匹配` : `${fileCount} 个` }}</span>
+            <span class="tree-count">{{ realFiles.length ? `${realFiles.length} 个` : '0 个' }}</span>
           </div>
           <label class="tree-search">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3-3"/></svg>
@@ -235,55 +378,39 @@ async function copyText(text: string) {
           </label>
         </div>
         <div class="tree-scroll thin-scroll">
-          <p v-if="normalizedQuery && !searchResultCount" class="tree-empty">没有匹配的文件或内容</p>
-          <div v-else-if="normalizedQuery" class="search-results">
-            <button
-              v-for="row in searchFiles"
-              :key="row.id"
-              type="button"
-              class="search-hit"
-              :class="{ sel: row.id === activeFile }"
-              @click="openFile(row.id)"
-            >
-              <span class="hit-top">
-                <span class="name">{{ tabShortName(row.id) }}</span>
-                <span class="hit-tag">{{ matchTag(row) }}</span>
-              </span>
-              <span class="hit-path">{{ DEV_FILE_META[row.id].path }}</span>
-              <span v-if="row.snippet" class="hit-snippet">{{ row.snippet }}</span>
-            </button>
-          </div>
+          <p v-if="!realRows.length" class="tree-empty">{{ realFiles.length ? '没有匹配的文件' : '还没有文件' }}</p>
           <div v-else class="treefile">
-            <template v-for="{ node, key } in flatTree" :key="key">
+            <template v-for="row in realRows" :key="row.key">
               <button
-                v-if="node.type === 'dir'"
+                v-if="row.type === 'dir'"
                 type="button"
                 class="tree-row dir"
-                :style="{ '--depth': node.depth }"
-                @click="toggleDir(key)"
+                :style="{ '--depth': row.depth }"
+                @click="toggleDir(row.key)"
               >
-                <span class="chev" :class="{ open: openDirs.has(key) }" aria-hidden="true">
+                <span class="chev" :class="{ open: treeQuery || openDirs.has(row.key) }" aria-hidden="true">
                   <svg viewBox="0 0 10 10" fill="none"><path d="M3 2l4 3-4 3V2z" fill="currentColor"/></svg>
                 </span>
                 <span class="ico folder" aria-hidden="true">
                   <svg viewBox="0 0 16 16" fill="none"><path d="M1.5 4.5h5l1.2 1.2H14v7.3H1.5V4.5z" stroke="currentColor" stroke-width="1.1"/><path d="M1.5 4.5V3.2c0-.5.4-.9.9-.9H5.7L7 3.5h6.4c.5 0 .9.4.9.9v1.1" stroke="currentColor" stroke-width="1.1"/></svg>
                 </span>
-                <span class="name">{{ node.label }}</span>
+                <span class="name">{{ row.label }}</span>
               </button>
               <button
-                v-else-if="node.type === 'file'"
+                v-else
                 type="button"
                 class="tree-row file"
-                :class="{ sel: node.id === activeFile, [`kind-${fileKind(node.label)}`]: true }"
-                :style="{ '--depth': node.depth }"
-                @click="node.id && openFile(node.id)"
+                :class="{ sel: row.rel === realPath, [`kind-${fileKind(row.label)}`]: true }"
+                :style="{ '--depth': row.depth }"
+                :title="row.rel"
+                @click="openReal(row.rel)"
               >
                 <span class="chev-sp" aria-hidden="true"></span>
                 <span class="ico file" aria-hidden="true">
                   <svg viewBox="0 0 16 16" fill="none"><path d="M4 1.5h5.5L13 5v9.5H4V1.5z" stroke="currentColor" stroke-width="1.1"/><path d="M9 1.5V5H13" stroke="currentColor" stroke-width="1.1"/></svg>
                 </span>
-                <span class="name">{{ node.label }}</span>
-                <span class="ext">{{ fileKind(node.label) === 'file' ? '' : fileKind(node.label).toUpperCase() }}</span>
+                <span class="name">{{ row.label }}</span>
+                <span class="ext">{{ fileKind(row.label) === 'file' ? '' : fileKind(row.label).toUpperCase() }}</span>
               </button>
             </template>
           </div>
@@ -291,73 +418,54 @@ async function copyText(text: string) {
       </aside>
 
       <section class="code-col">
-        <div class="editor-tabs thin-scroll">
-          <button
-            v-for="id in openTabs"
-            :key="id"
-            type="button"
-            class="editor-tab"
-            :class="{ on: id === activeFile, [`kind-${fileKind(tabShortName(id))}`]: true }"
-            @click="activeFile = id"
-          >
-            <span v-if="isDirty(id)" class="dirty-dot" title="未保存">•</span>
-            <span class="tab-name">{{ tabShortName(id) }}</span>
-            <span
-              class="tab-close"
-              :class="{ disabled: openTabs.length <= 1 }"
-              title="关闭"
-              @click.stop="closeTab(id)"
-            >×</span>
-          </button>
+        <div v-if="writing && !realPath" class="code-empty">
+          <ProtoDesigningAnim :caption="statusLine" />
         </div>
+        <template v-else-if="realPath">
         <div class="code-path">
-          <span class="path-text">{{ activeMeta.path }}</span>
-          <span class="tab-lang">{{ activeMeta.lang }}</span>
-          <span v-if="saveError" class="save-err" :title="saveError">{{ saveError }}</span>
-          <span v-else-if="saving && isDirty(activeFile)" class="save-hint">保存中…</span>
-          <span v-else-if="isDirty(activeFile)" class="dirty-tag">未保存</span>
-          <button
-            v-if="isDirty(activeFile) || saveError"
-            type="button"
-            class="save-btn"
-            :disabled="saving"
-            @click="manualSave"
-          >保存</button>
+          <span class="path-text">{{ realPath }}</span>
+          <span class="tab-lang">{{ realLang }}</span>
         </div>
         <div class="code-scroll thin-scroll-dark">
           <DevCodeEditor
-            :key="activeFile"
-            v-model="activeContent"
-            :lang="activeMeta.lang"
-            @save="manualSave"
+            :key="realPath"
+            v-model="realContent"
+            :lang="realLang"
           />
         </div>
+        </template>
         <footer class="code-foot">
           <div class="foot-dock">
-            <div class="dock-main">
+            <div v-if="devDone" class="dock-main">
               <div class="dock-links">
                 <div class="site-chip">
                   <span class="chip-tag front">前台</span>
-                  <button type="button" class="chip-url" @click="openUrl(localSite.frontUrl)">{{ localSite.frontUrl }}</button>
-                  <button type="button" class="chip-btn" title="在浏览器打开前台" @click="openUrl(localSite.frontUrl)">↗</button>
-                  <button type="button" class="chip-btn" title="复制" @click="copyText(localSite.frontUrl)">⎘</button>
+                  <button type="button" class="chip-url" :disabled="!localSite.frontUrl" @click="localSite.frontUrl && openUrl(localSite.frontUrl)">{{ localSite.frontUrl || '—' }}</button>
+                  <button type="button" class="chip-btn" title="在浏览器打开前台" :disabled="!localSite.frontUrl" @click="localSite.frontUrl && openUrl(localSite.frontUrl)">↗</button>
+                  <button type="button" class="chip-btn" title="复制" :disabled="!localSite.frontUrl" @click="localSite.frontUrl && copyText(localSite.frontUrl)">⎘</button>
                 </div>
                 <div class="site-chip">
                   <span class="chip-tag admin">后台</span>
-                  <button type="button" class="chip-url" @click="openUrl(localSite.adminUrl)">{{ localSite.adminUrl }}</button>
-                  <button type="button" class="chip-btn" title="在浏览器打开后台" @click="openUrl(localSite.adminUrl)">↗</button>
-                  <button type="button" class="chip-btn" title="复制" @click="copyText(localSite.adminUrl)">⎘</button>
+                  <button type="button" class="chip-url" :disabled="!localSite.adminUrl" @click="localSite.adminUrl && openUrl(localSite.adminUrl)">{{ localSite.adminUrl || '—' }}</button>
+                  <button type="button" class="chip-btn" title="在浏览器打开后台" :disabled="!localSite.adminUrl" @click="localSite.adminUrl && openUrl(localSite.adminUrl)">↗</button>
+                  <button type="button" class="chip-btn" title="复制" :disabled="!localSite.adminUrl" @click="localSite.adminUrl && copyText(localSite.adminUrl)">⎘</button>
                 </div>
               </div>
               <span class="dock-divider" aria-hidden="true" />
               <div class="dock-cred">
-                <div class="cred-row"><span class="cred-label">账号：</span><span class="cred-val">{{ localSite.adminUser }}</span></div>
-                <div class="cred-row"><span class="cred-label">密码：</span><span class="cred-val">{{ localSite.adminPass }}</span></div>
+                <div class="cred-row"><span class="cred-label">账号：</span><span class="cred-val">{{ localSite.adminUser || '—' }}</span></div>
+                <div class="cred-row"><span class="cred-label">密码：</span><span class="cred-val">{{ localSite.adminPass || '—' }}</span></div>
               </div>
             </div>
             <div class="dock-actions">
               <button type="button" class="dock-btn ghost" @click="openChange">需求变动</button>
-              <button type="button" class="dock-btn primary" @click="emit('confirm')">开发完成，去上线</button>
+              <button
+                v-if="!writing"
+                type="button"
+                class="dock-btn primary"
+                @click="emit('continue-dev')"
+              >{{ devDone ? '重新验收' : '继续开发' }}</button>
+              <button type="button" class="dock-btn primary" :disabled="!devDone" @click="emit('confirm')">开发完成，去上线</button>
             </div>
           </div>
         </footer>
@@ -530,6 +638,11 @@ async function copyText(text: string) {
 }
 .save-btn:hover:not(:disabled){border-color:var(--brand);color:var(--brand-deep);}
 .save-btn:disabled{opacity:.55;cursor:not-allowed;}
+.code-empty{
+  flex:1;min-height:0;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;
+  gap:14px;padding:28px 32px;color:var(--muted);font-size:13px;
+}
+.code-empty p{margin:0;}
 .code-scroll{flex:1;min-height:0;overflow:hidden;padding:0;}
 .code-foot{
   position:absolute;left:0;right:0;bottom:0;z-index:4;
@@ -593,7 +706,8 @@ async function copyText(text: string) {
   background:linear-gradient(180deg,#3B82F6 0%,#2563EB 100%);
   color:#fff;box-shadow:0 4px 16px rgba(37,99,235,.35);
 }
-.dock-btn.primary:hover{background:linear-gradient(180deg,#4F8FF7 0%,var(--brand) 100%);}
+.dock-btn.primary:hover:not(:disabled){background:linear-gradient(180deg,#4F8FF7 0%,var(--brand) 100%);}
+.dock-btn:disabled{opacity:.45;cursor:not-allowed;}
 
 @media (max-width:1100px){
   .code-col{--dev-foot-h:164px;}

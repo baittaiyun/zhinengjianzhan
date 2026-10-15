@@ -9,13 +9,13 @@ export const useTourStore = defineStore('tour', () => {
 
   const completed = computed(() => state.value?.completed ?? false)
 
-  async function refresh(): Promise<void> {
-    state.value = await tourApi.getTour()
+  async function refresh(phone: string): Promise<void> {
+    state.value = await tourApi.getTour(phone)
     ready.value = true
   }
 
-  async function complete(): Promise<void> {
-    state.value = await tourApi.completeTour()
+  async function complete(phone: string): Promise<void> {
+    state.value = await tourApi.completeTour(phone)
   }
 
   async function reset(): Promise<void> {

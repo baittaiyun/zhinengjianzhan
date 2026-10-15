@@ -66,6 +66,17 @@ function stripProtocolMarkup(text: string): string {
   return parseJsonObject(cleaned) ? '' : cleaned
 }
 
+/** 给用户看的话里不带技能、文件路径和检查代号。命中的段落整段丢掉。 */
+function stripRuleLeak(text: string): string {
+  const leak =
+    /技能|write_file|application\/|nav-tabs|resources\/agents|\.env\b|ENV_FORBIDDEN|HERO_COPY|ADMIN_SHAPE|OFFICIAL_UI|data-tip|site-front|admin-build|硬检查|落盘|【思考|【提交数据】|php think/
+  const kept = text
+    .split(/\n{2,}/)
+    .map((part) => part.trim())
+    .filter((part) => part && !leak.test(part))
+  return kept.join('\n\n').trim()
+}
+
 function spokenFallback(data: Record<string, unknown> | null): string {
   const row = data && typeof data === 'object' ? data : null
   const nested = row?.panel && typeof row.panel === 'object' ? (row.panel as Record<string, unknown>) : row
@@ -104,7 +115,7 @@ export function outcomeFromComplete(content: string, think: string): ModelOutcom
     (looksLikeProtocolDump(content) ? parseJsonObject(content) : null) ||
     submitFromText(think) ||
     submitFromText(content)
-  const text = stripProtocolMarkup(spoken.text)
+  const text = stripRuleLeak(stripProtocolMarkup(spoken.text))
   return {
     summary: spoken.summary || planned.summary,
     text: text || spokenFallback(data),
@@ -136,6 +147,22 @@ export function asPages(value: unknown): PanelPage[] | undefined {
   return out.length ? out : undefined
 }
 
+/** 用户原话里直说的「不要X」「要X」：AI 没交清单时由程序兜底，问句不算 */
+export function wishesFromText(text: string): { must: string[]; mustNot: string[] } {
+  const must: string[] = []
+  const mustNot: string[] = []
+  for (const seg of text.split(/[，,。；;！!\n]+/)) {
+    const s = seg.trim()
+    if (!s || /[?？吗]|要不要|需不需要/.test(s)) continue
+    const no = s.match(/^(?:我们|我|页面上?|网站上?)?(?:不要|不需要|别放|别要|去掉)(.{2,20})$/)
+    const yes = no ? null : s.match(/^(?:我们|我|页面上?|网站上?)?(?:还要|要有|要|需要|加上|加个|加一个)(.{2,20})$/)
+    const item = (no || yes)?.[1].replace(/[了吧啊呢的]+$/, '').replace(/^(?:一个|一块|一些|个)/, '').trim()
+    if (!item || item.length < 2) continue
+    ;(no ? mustNot : must).push(item)
+  }
+  return { must, mustNot }
+}
+
 export function asPanel(value: unknown): Partial<NeedPanelState> | null {
   if (!value || typeof value !== 'object') return null
   const row = value as Record<string, unknown>
@@ -152,6 +179,11 @@ export function asPanel(value: unknown): Partial<NeedPanelState> | null {
   if (typeof nested.devChanges === 'string' && nested.devChanges.trim()) patch.devChanges = nested.devChanges.trim()
   if (Array.isArray(nested.columns)) patch.columns = nested.columns as NeedPanelState['columns']
   if (Array.isArray(nested.colors)) patch.colors = nested.colors as NeedPanelState['colors']
+  const strs = (value: unknown) => (Array.isArray(value) ? value.map((item) => String(item ?? '').trim()).filter(Boolean).slice(0, 40) : [])
+  const must = strs(nested.must)
+  const mustNot = strs(nested.mustNot)
+  if (must.length) patch.must = must
+  if (mustNot.length) patch.mustNot = mustNot
   const pages = asPages(nested.pages) || asPages(row.pages)
   if (pages) patch.pages = pages
   return Object.keys(patch).length ? patch : null

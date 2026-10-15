@@ -19,7 +19,8 @@ const router = createRouter({
         { path: 'models', name: 'models', component: () => import('@/views/model/ModelConfigView.vue') },
         { path: 'preview', name: 'preview', component: () => import('@/views/preview/PreviewSettingsView.vue') },
         { path: 'member', name: 'member', component: () => import('@/views/account/MemberCenterView.vue') },
-        { path: 'plans', name: 'plans', component: () => import('@/views/account/PlansView.vue') }
+        { path: 'plans', name: 'plans', component: () => import('@/views/account/PlansView.vue') },
+        { path: 'upgrade', redirect: '/dashboard' }
       ]
     },
     {

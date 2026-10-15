@@ -7,6 +7,7 @@ import ProtoPreviewModal from '@/components/build/ProtoPreviewModal.vue'
 import { DEFAULT_PHONE_SIZE_ID, getPhoneSize, type PhoneSizeId } from '@/components/build/proto-phone-sizes'
 import type { NeedPanelState } from '../../../electron/preload/api'
 import ProtoDesigningAnim from '@/components/build/ProtoDesigningAnim.vue'
+import LiveStatusText from '@/components/build/LiveStatusText.vue'
 import ProtoEmptyState from '@/components/build/ProtoEmptyState.vue'
 import ProtoEditInspector from '@/components/build/ProtoEditInspector.vue'
 import type { ProtoAiEditPayload, ProtoPickPayload } from '@/components/build/proto-edit-types'
@@ -17,10 +18,11 @@ import { pageNameForHref } from '@/utils/protoNav'
 import { graftSiteHeader, siteHeaderHtml } from '@/utils/protoSiteChrome'
 
 const emit = defineEmits<{ confirm: []; 'ai-edit': [ProtoAiEditPayload] }>()
-const props = defineProps<{ html: string; firstDraw?: boolean; coding?: boolean }>()
+const props = defineProps<{ html: string; firstDraw?: boolean; coding?: boolean; caption?: string }>()
 const pageHtml = ref('')
-const savedPages = ref<{ name: string; html: string }[]>([])
+const savedPages = ref<{ name: string; html: string; file?: string }[]>([])
 const viewName = ref('首页')
+const viewQuery = ref('')
 
 const emptyPanel = (): NeedPanelState => ({
   brand: '',
@@ -38,7 +40,12 @@ const emptyPanel = (): NeedPanelState => ({
   confirmedSpec: null,
   needBaseline: null,
   protoSpec: null,
-  devSpec: null
+  devSpec: null,
+  wechat: '',
+  wechatQr: '',
+  wechatMode: '',
+  must: [],
+  mustNot: []
 })
 
 const panel = ref<NeedPanelState>(emptyPanel())
@@ -170,7 +177,7 @@ const displayHtml = computed(() => {
 const previewReady = computed(
   () => Boolean(displayHtml.value) && isCompletePrototypeHtml(displayHtml.value) && !isStubPrototypeHtml(displayHtml.value)
 )
-const iframeSrcdoc = computed(() => (previewReady.value ? buildProtoPreviewDoc(displayHtml.value) : ''))
+const iframeSrcdoc = computed(() => (previewReady.value ? buildProtoPreviewDoc(displayHtml.value, viewQuery.value) : ''))
 const previewSrcdoc = computed(() =>
   editMode.value && editFrozenSrcdoc.value ? editFrozenSrcdoc.value : iframeSrcdoc.value
 )
@@ -182,6 +189,7 @@ function onPreviewNav(event: MessageEvent) {
   const name = pageNameForHref(data.href, savedPages.value)
   const page = savedPages.value.find((item) => item.name === name)
   if (!page?.html || isStubPrototypeHtml(page.html)) return
+  viewQuery.value = data.href.match(/\?[^#]*/)?.[0] || ''
   viewName.value = page.name
   pageHtml.value = page.html
   pick.value = null
@@ -269,7 +277,7 @@ function protoEditChangeLine(editId: string, prev: string, next: string): string
 async function persistPageHtml(html: string, refreshIframe = true, changeLine?: string) {
   const stamped = stampEditIds(html)
   const index = savedPages.value.findIndex((item) => item.name === viewName.value)
-  if (index >= 0) savedPages.value[index] = { name: viewName.value, html: stamped }
+  if (index >= 0) savedPages.value[index] = { ...savedPages.value[index], name: viewName.value, html: stamped }
   else savedPages.value.push({ name: viewName.value, html: stamped })
   const res = await window.electronAPI.build.savePrototypePage({
     name: viewName.value,
@@ -371,7 +379,18 @@ function onPreviewEditReady(event: MessageEvent) {
   if (editMode.value) scheduleSyncEditModeToFrames()
 }
 
+function onPreviewHint(event: MessageEvent) {
+  const data = event.data as { source?: string; text?: string } | null
+  if (!data || data.source !== 'jz-proto-hint' || !data.text) return
+  textSaveHint.value = String(data.text)
+  window.clearTimeout(textSaveTimer)
+  textSaveTimer = window.setTimeout(() => {
+    textSaveHint.value = ''
+  }, 2500)
+}
+
 function onPreviewMessage(event: MessageEvent) {
+  onPreviewHint(event)
   onPreviewNav(event)
   onPreviewPick(event)
   onPreviewTextSave(event)
@@ -411,7 +430,7 @@ onMounted(async () => {
     const page = work.page
     if (!page?.html || isStubPrototypeHtml(page.html)) return
     const index = savedPages.value.findIndex((item) => item.name === page.name)
-    if (index >= 0) savedPages.value[index] = page
+    if (index >= 0) savedPages.value[index] = { ...savedPages.value[index], ...page }
     else savedPages.value.push(page)
     if (viewName.value === page.name) pageHtml.value = page.html
   })
@@ -487,15 +506,15 @@ onUnmounted(() => {
               v-if="previewReady"
               :key="viewName + ':' + iframeMountKey"
               class="proto-frame"
-              sandbox="allow-scripts allow-same-origin"
+              sandbox="allow-scripts allow-same-origin allow-forms"
               :srcdoc="previewSrcdoc"
               title="原型"
               @load="onPreviewFrameLoad"
             />
-            <ProtoDesigningAnim v-else-if="firstDraw" />
+            <ProtoDesigningAnim v-else-if="firstDraw" :caption="caption" />
             <ProtoEmptyState v-else />
             <div v-if="previewReady && coding" class="coding-mask">
-              <p>设计师正在努力码代码</p>
+              <p><LiveStatusText text="UI设计师正在与程序员沟通" /></p>
             </div>
           </div>
         </div>
@@ -556,12 +575,12 @@ onUnmounted(() => {
         v-if="pageHtml"
         :key="'modal-' + viewName + ':' + iframeMountKey"
         class="proto-frame"
-        sandbox="allow-scripts allow-same-origin"
+        sandbox="allow-scripts allow-same-origin allow-forms"
         :srcdoc="previewSrcdoc"
         title="原型"
         @load="onPreviewFrameLoad"
       />
-      <ProtoDesigningAnim v-else-if="firstDraw" />
+      <ProtoDesigningAnim v-else-if="firstDraw" :caption="caption" />
       <ProtoEmptyState v-else />
     </ProtoPreviewModal>
   </div>

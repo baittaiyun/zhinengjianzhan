@@ -18,7 +18,7 @@ const emit = defineEmits<{
 const router = useRouter()
 const sites = ref<StubSite[]>([])
 const hint = ref('')
-const quota = ref<SiteQuota>({ used: 0, limit: 5, reached: false, plan: '专业版' })
+const quota = ref<SiteQuota>({ used: 0, limit: 0, reached: false, plan: '未开通' })
 const quotaText = computed(() => formatSiteQuota(quota.value.used, quota.value.limit))
 
 const owned = computed(() => sites.value.filter((site) => site.owned))

@@ -1,3 +1,5 @@
+import { designerPanel, wishBlock } from '../agent/buildSession'
+import { usageJson } from '../dashboard/usageLedger'
 import { readAgentSkill } from '../agent/readSkill'
 import { closePage } from '../agent/protoHtmlExtract'
 import { parseDesignBatch } from '../agent/protoParse'
@@ -18,6 +20,9 @@ import {
   type PrototypePageRecord
 } from '../agent/buildSession'
 import { parseProtoEditChat } from '../../../src/utils/protoEditChatParse'
+import { fixFloat, wantWechat, wechatChangeLine, wechatKit } from '../../../src/utils/protoFloat'
+import { setWechatMode, wechatQrSrc } from '../agent/buildSession'
+import { refreshSavedFloats } from './ProtoDesignService'
 import { emitProtoWork, type ProtoPageWork, type ProtoWork } from './protoWork'
 import { getMainWindow } from '../win'
 
@@ -35,8 +40,11 @@ function patchSystemPrompt(panel: NeedPanelState): string {
     '交付：先一个小 JSON（pages 仅 1 项，name 与当前页一致；images 可 []），紧接着 ```html 围住**完整一页** HTML（含顶栏、页脚，内联 style，不要外链 site.css）。',
     '只改用户要求的部分（如背景、间距、颜色、布局）；其余板块尽量保持原有文案和结构。',
     '必须保留页面上已有的 data-jz-edit-id 属性；不要删掉未改区域的 id。',
-    `panel：${JSON.stringify(panel)}`
-  ].join('\n\n')
+    wishBlock(panel) ? `${wishBlock(panel)}\n用户这次在预览里明确提的修改，跟上面冲突时以这次为准。` : '',
+    `panel：${JSON.stringify(designerPanel(panel))}`
+  ]
+    .filter(Boolean)
+    .join('\n\n')
 }
 
 async function callDesigner(system: string, user: string): Promise<string> {
@@ -52,10 +60,10 @@ async function callDesigner(system: string, user: string): Promise<string> {
       chatBody(cred.url, cred.model, [
         { role: 'system', content: system },
         { role: 'user', content: user }
-      ], { think: false, maxCompletionTokens: MAX_TOKENS })
+      ], { think: false, cap: 'official', maxCompletionTokens: MAX_TOKENS })
     )
   })
-  const body = (await res.json().catch(() => ({}))) as {
+  const body = (await usageJson(res, 'design')) as {
     error?: { message?: string }
     choices?: { message?: { content?: string } }[]
   }
@@ -116,7 +124,7 @@ async function runEdit(userText: string): Promise<void> {
   const parsed = parseDesignBatch(content)
   let row = parsed.pages.find((p) => p.name === req.pageName) || parsed.pages[0]
   if (!row?.html?.includes('<')) throw new Error('设计师没有返回可用 HTML')
-  row = { name: req.pageName, html: closePage(row.html) }
+  row = { name: req.pageName, html: fixFloat(closePage(row.html), wechatKit(panel, wechatQrSrc(panel))), file: existing.file }
   if (!isDeliverablePrototypeHtml(row.html)) throw new Error('改稿结果不完整，请再发一次或缩小修改范围')
 
   const next = pages.map((p) => (p.name === req.pageName ? row : p))
@@ -134,6 +142,20 @@ async function runEdit(userText: string): Promise<void> {
     role: 'ai',
     text: doneText(req.pageName, req.editId)
   })
+}
+
+/** 对话里说要加或去掉微信客服：程序直接改全站，不交给 AI */
+export function applyWechatFromChat(userText: string): '' | 'on' | 'off' {
+  const line = wechatChangeLine(userText)
+  if (!line) return ''
+  const changed = appendNeedChange('proto', line)
+  const panel = setWechatMode(line.includes('加上') ? (changed.wechatQr ? 'client' : 'placeholder') : 'none')
+  refreshSavedFloats()
+  const pages = readPrototypePages()
+  const home = pages.find((p) => p.name === '首页') || pages[0]
+  emitProtoWork(workSnapshot(panel, false, home))
+  console.log('[proto] 对话改微信客服按钮', line)
+  return wantWechat(panel) ? 'on' : 'off'
 }
 
 /** 预览选中块 → 发到对话后，后台立刻改 HTML 并刷新右侧 */

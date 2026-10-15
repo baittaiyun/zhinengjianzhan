@@ -74,7 +74,7 @@ onUnmounted(() => {
   position: absolute;
   top: 0;
   left: 0;
-  right: 138px;
+  right: 142px;
   height: 42px;
   -webkit-app-region: drag;
   pointer-events: auto;

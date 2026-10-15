@@ -4,6 +4,7 @@ import path from 'path'
 import { PRODUCT_NAME } from './product'
 import { registerIpc } from './ipc/register'
 import { getMainWindow, setMainWindow } from './win'
+import { winTrace } from './winTrace'
 
 if (app.isPackaged && !app.requestSingleInstanceLock()) {
   app.quit()
@@ -53,6 +54,9 @@ function createWindow(): void {
     }
   })
   setMainWindow(mainWindow)
+  for (const name of ['focus', 'blur', 'maximize', 'unmaximize', 'minimize', 'restore'] as const) {
+    mainWindow.on(name as 'focus', () => winTrace(`window ${name}`))
+  }
   Menu.setApplicationMenu(null)
   mainWindow.on('ready-to-show', () => mainWindow.show())
 

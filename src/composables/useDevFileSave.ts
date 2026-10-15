@@ -35,9 +35,8 @@ export function useDevFileSave() {
         continue
       }
       if (res.code === 'NOT_FOUND') {
-        await writeWorkspaceFile(rel, DEV_FILE_CODE[id])
-        fileContents.value[id] = DEV_FILE_CODE[id]
-        savedBaseline.value[id] = DEV_FILE_CODE[id]
+        fileContents.value[id] = ''
+        savedBaseline.value[id] = ''
       }
     }
   }

@@ -7,3 +7,4 @@ dist/
 .env
 .env.*
 *.tsbuildinfo
+jz-dev.local.json

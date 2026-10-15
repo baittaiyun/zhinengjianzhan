@@ -21,7 +21,7 @@ const hint = ref('')
 const saving = ref(false)
 
 const phone = computed(() => session.user?.phone || '—')
-const plan = computed(() => session.user?.plan || '专业版')
+const plan = computed(() => session.user?.plan || '未开通')
 
 watch(
   () => session.user,

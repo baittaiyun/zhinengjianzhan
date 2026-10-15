@@ -153,7 +153,7 @@ onMounted(() => {
       <div class="page-inner">
         <div class="page-gap" aria-hidden="true" />
 
-        <div class="layout">
+        <div class="layout" data-tour="preview-panel">
         <section class="card">
           <div class="callout">
             API Token 仅保存在本机并由系统加密。建议创建专用 Token，仅授权此账号的 Cloudflare Pages 编辑权限。

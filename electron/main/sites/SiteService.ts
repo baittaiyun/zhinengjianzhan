@@ -1,6 +1,6 @@
-import fs from 'fs'
-import path from 'path'
-import { app } from 'electron'
+import { accountDir, accountFile } from '../auth/userScope'
+import { deployedSites } from '../deploy/DeployService'
+import { readVaultText, writeVaultText } from '../auth/VaultService'
 import {
   createSiteSession,
   openSiteSession,
@@ -44,7 +44,7 @@ type SitesFile = {
 }
 
 function indexPath(): string {
-  return path.join(app.getPath('userData'), 'sites.json')
+  return accountFile('sites.json')
 }
 
 function emptyIndex(): SitesFile {
@@ -53,7 +53,9 @@ function emptyIndex(): SitesFile {
 
 function loadIndex(): SitesFile {
   try {
-    const raw = JSON.parse(fs.readFileSync(indexPath(), 'utf-8')) as Partial<SitesFile>
+    const text = readVaultText(indexPath())
+    if (!text) return emptyIndex()
+    const raw = JSON.parse(text) as Partial<SitesFile>
     return {
       currentId: raw.currentId ? String(raw.currentId) : null,
       items: Array.isArray(raw.items) ? raw.items : []
@@ -64,8 +66,8 @@ function loadIndex(): SitesFile {
 }
 
 function saveIndex(file: SitesFile): void {
-  fs.mkdirSync(app.getPath('userData'), { recursive: true })
-  fs.writeFileSync(indexPath(), JSON.stringify(file, null, 2), 'utf-8')
+  accountDir()
+  writeVaultText(indexPath(), JSON.stringify(file, null, 2))
 }
 
 function phaseMeta(phase: BuildPhase): Pick<StubSite, 'status' | 'statusLabel' | 'line2' | 'primary'> {
@@ -99,14 +101,18 @@ function toCard(record: UserSiteRecord): StubSite {
   const industry = session.panel.industry.trim()
   const columns = countColumns(session.panel.columns)
   const day = formatDay(record.updatedAt)
-  const meta = phaseMeta(session.phase)
+  const root = session.localSite?.root
+  const live = root ? deployedSites().find((row) => row.siteRoot === root) : undefined
+  const meta: Pick<StubSite, 'status' | 'statusLabel' | 'line2' | 'primary'> = live
+    ? { status: 'online', statusLabel: '线上', line2: `已上线 ${live.domain}`, primary: 'enter' }
+    : phaseMeta(session.phase)
   return {
     id: record.id,
     name,
     ...meta,
     line1: industry ? `${industry} · ${columns} 个栏目` : `本机 · ${columns} 个栏目`,
     line2: day ? `${meta.line2} · ${day}` : meta.line2,
-    domain: '',
+    domain: live?.domain || '',
     owned: true,
     shot: cardShotDataUrl(record.id)
   }
@@ -127,21 +133,8 @@ function newId(): string {
   return `s-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
 }
 
-function migrateLegacy() {
-  const legacy = path.join(app.getPath('userData'), 'build-session.json')
-  if (!fs.existsSync(legacy) || loadIndex().items.length) return
-  const now = new Date().toISOString()
-  const record: UserSiteRecord = { id: newId(), createdAt: now, updatedAt: now }
-  createSiteSession(record.id)
-  const file = loadIndex()
-  file.items.unshift(record)
-  file.currentId = record.id
-  saveIndex(file)
-}
-
 export const SiteService = {
   list(): StubSite[] {
-    migrateLegacy()
     return loadIndex().items.map(toCard)
   },
 
@@ -171,6 +164,7 @@ export const SiteService = {
   },
 
   quotaMessage(): string {
+    if (AuthService.trialEnded()) return '体验时间已结束，请升级套餐'
     const quota = this.quota()
     if (!quota.reached) return ''
     if (quota.limit === null) return '无法新建站点'
@@ -217,13 +211,12 @@ export const SiteService = {
   },
 
   openCurrent(): StubSite | null {
-    migrateLegacy()
     const file = loadIndex()
     if (file.currentId && file.items.some((item) => item.id === file.currentId)) {
       return this.open(file.currentId)
     }
     if (file.items[0]) return this.open(file.items[0].id)
-    return this.create()
+    return null
   },
 
   remove(id: string): boolean {

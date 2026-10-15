@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { BuildPhase } from '../../../electron/preload/api'
 
-defineProps<{ phase: BuildPhase; pulse?: boolean }>()
+const props = defineProps<{ phase: BuildPhase; pulse?: boolean; deployEnabled?: boolean }>()
 const emit = defineEmits<{ 'select-phase': [BuildPhase] }>()
 
 const steps: { id: BuildPhase; n: number; label: string }[] = [
@@ -30,6 +30,7 @@ function state(id: BuildPhase, phase: BuildPhase): 'done' | 'now' | 'wait' {
         :class="[state(s.id, phase), { pulse: pulse && s.id === 'proto' && state(s.id, phase) === 'now' }]"
         role="tab"
         :aria-selected="state(s.id, phase) === 'now'"
+        :disabled="s.id === 'deploy' && !props.deployEnabled"
         @click="emit('select-phase', s.id)"
       >
         <span class="n">{{ s.n }}</span>{{ s.label }}
@@ -57,5 +58,6 @@ function state(id: BuildPhase, phase: BuildPhase): 'done' | 'now' | 'wait' {
 .tab.now.pulse::after{animation:step-glow 1.2s ease-in-out infinite;}
 @keyframes step-glow{0%,100%{opacity:1;box-shadow:0 0 0 rgba(23,71,255,0);}50%{opacity:.85;box-shadow:0 0 10px rgba(23,71,255,.45);}}
 .tab.done{color:var(--ok);}
+.tab:disabled{cursor:not-allowed;opacity:.45;}
 .sep{color:#C5CDDB;font-size:12px;user-select:none;}
 </style>

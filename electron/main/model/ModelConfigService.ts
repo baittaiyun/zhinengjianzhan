@@ -1,6 +1,6 @@
-import fs from 'fs'
-import path from 'path'
-import { app, safeStorage } from 'electron'
+import { safeStorage } from 'electron'
+import { accountDir, accountFile } from '../auth/userScope'
+import { readVaultText, writeVaultText } from '../auth/VaultService'
 
 export type ChatProviderId = 'deepseek' | 'qwen' | 'doubao' | 'zhipu' | 'kimi' | 'minimax'
 export type ImageProviderId = 'seedream' | 'jimeng' | 'qwen-image'
@@ -83,7 +83,7 @@ const SLOT_LABEL: Record<'need' | 'design' | 'code', string> = {
 }
 
 function storePath(): string {
-  return path.join(app.getPath('userData'), 'model-config.json')
+  return accountFile('model-config.json')
 }
 
 function takeSlot(saved: SlotFile | undefined, fallback: SlotFile): SlotFile {
@@ -109,7 +109,16 @@ function moveIf(row: SlotFile, hits: Array<[string, string]>, next: SlotFile): S
 function load(): ConfigFile {
   let file: ConfigFile
   try {
-    const raw = JSON.parse(fs.readFileSync(storePath(), 'utf-8')) as Partial<ConfigFile>
+    const text = readVaultText(storePath())
+    if (!text) {
+      return {
+        need: { ...DEFAULTS.need },
+        design: { ...DEFAULTS.design },
+        code: { ...DEFAULTS.code },
+        image: { ...DEFAULTS.image }
+      }
+    }
+    const raw = JSON.parse(text) as Partial<ConfigFile>
     file = {
       need: takeSlot(raw.need, DEFAULTS.need),
       design: takeSlot(raw.design, DEFAULTS.design),
@@ -150,8 +159,8 @@ function load(): ConfigFile {
 }
 
 function save(file: ConfigFile): void {
-  fs.mkdirSync(app.getPath('userData'), { recursive: true })
-  fs.writeFileSync(storePath(), JSON.stringify(file, null, 2), 'utf-8')
+  accountDir()
+  writeVaultText(storePath(), JSON.stringify(file, null, 2))
 }
 
 function encryptKey(key: string): string {

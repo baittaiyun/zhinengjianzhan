@@ -3,20 +3,27 @@ import { AuthService } from '../auth/AuthService'
 import { SiteService } from '../sites/SiteService'
 import { BuildFlowService, type BuildPhase } from '../build/BuildFlowService'
 import { getMainWindow } from '../win'
+import { winTrace } from '../winTrace'
 import { PRODUCT_NAME } from '../product'
 import { VersionService, type CompareKind } from '../workspace/VersionService'
 import { registerWorkspaceIpc } from './workspace'
 import { registerLocalEnvIpc } from './localenv'
 import { registerServerIpc } from './server'
+import { registerDeployIpc } from './deploy'
 import { registerPreviewIpc } from './preview'
+import { registerUpgradeIpc } from './upgrade'
 import { TourService } from '../tour/TourService'
-import { sendBuildChat, pingModelSlot } from '../agent/needChatService'
-import { startProtoChat, repairProtoPages } from '../build/ProtoDesignService'
+import { sendBuildChat, startDevKickoff, pingModelSlot } from '../agent/needChatService'
+import { startProtoChat, repairProtoPages, refreshSavedFloats } from '../build/ProtoDesignService'
+import { downloadLocalSource, installLocalSite, localSiteStatus, setupLocalSite } from '../build/LocalSiteService'
 import {
   appendNeedChange,
   messagesForUi,
+  appendMessages,
   readPanel,
   readPrototypeHtml,
+  saveWechatQr,
+  wechatQrSrc,
   readPrototypePages,
   editSelectedSwatch,
   updatePaletteSwatch,
@@ -26,6 +33,7 @@ import {
   type NeedPanelState
 } from '../agent/buildSession'
 import { listModelSlots, saveModelSlot, type ModelSlotId } from '../model/ModelConfigService'
+import { dashboardSnapshot } from '../dashboard/DashboardService'
 
 function ok<T>(data: T): { ok: true; data: T } {
   return { ok: true, data }
@@ -37,19 +45,31 @@ function fail(message: string, code = 'error'): { ok: false; code: string; messa
 
 export function registerIpc(): void {
   ipcMain.handle('window:minimize', () => {
-    getMainWindow()?.minimize()
+    const win = getMainWindow()
+    winTrace(`main minimize win=${win ? 'ok' : 'null'}`)
+    win?.minimize()
     return ok(true)
   })
   ipcMain.handle('window:toggleMaximize', () => {
     const win = getMainWindow()
-    if (!win) return ok(false)
-    if (win.isMaximized()) win.unmaximize()
+    if (!win) {
+      winTrace('main toggleMaximize win=null')
+      return ok(false)
+    }
+    const wasMaximized = win.isMaximized()
+    if (wasMaximized) win.unmaximize()
     else win.maximize()
+    winTrace(`main toggleMaximize before=${wasMaximized} after=${win.isMaximized()}`)
     return ok(true)
   })
   ipcMain.handle('window:close', () => {
-    getMainWindow()?.close()
+    const win = getMainWindow()
+    winTrace(`main close win=${win ? 'ok' : 'null'}`)
+    win?.close()
     return ok(true)
+  })
+  ipcMain.on('window:trace', (_event, line: unknown) => {
+    if (typeof line === 'string') winTrace(`ui ${line.slice(0, 600)}`)
   })
 
   ipcMain.handle('shell:openExternal', (_e, payload: { url?: string }) => {
@@ -58,15 +78,33 @@ export function registerIpc(): void {
     return shell.openExternal(url).then(() => ok(true))
   })
 
-  ipcMain.handle('jz:auth:login', (_e, payload: { phone?: string }) => {
-    const user = AuthService.login(String(payload?.phone || ''))
-    return ok(user)
+  ipcMain.handle('jz:auth:login', async (_e, payload: { phone?: string; password?: string }) => {
+    try {
+      return ok(await AuthService.login(String(payload?.phone || ''), String(payload?.password || '')))
+    } catch (err) {
+      return fail(err instanceof Error ? err.message : '登录失败')
+    }
+  })
+  ipcMain.handle('jz:plan:list', async () => {
+    try {
+      return ok(await AuthService.plans())
+    } catch (err) {
+      return fail(err instanceof Error ? err.message : '套餐读取失败')
+    }
+  })
+  ipcMain.handle('jz:plan:buy', async (_e, payload: { planId?: number }) => {
+    try {
+      return ok(await AuthService.buy(Number(payload?.planId || 0)))
+    } catch (err) {
+      return fail(err instanceof Error ? err.message : '下单失败')
+    }
   })
   ipcMain.handle('jz:auth:logout', () => {
     AuthService.logout()
     return ok(true)
   })
   ipcMain.handle('jz:auth:session', () => ok(AuthService.session()))
+  ipcMain.handle('jz:dashboard:get', () => ok(dashboardSnapshot()))
   ipcMain.handle('jz:auth:updateProfile', (_e, payload) => ok(AuthService.updateProfile(payload || {})))
 
   ipcMain.handle('jz:sites:list', async () => {
@@ -83,14 +121,11 @@ export function registerIpc(): void {
   ipcMain.handle('jz:sites:quota', () => ok(SiteService.quota()))
   ipcMain.handle('jz:sites:open', (_e, payload: { id?: string }) => {
     const id = String(payload?.id || '')
-    if (!id) return ok(SiteService.openCurrent())
+    if (!id) return fail('没有这个站点')
     const site = SiteService.open(id)
     return site ? ok(site) : fail('没有这个站点')
   })
-  ipcMain.handle('jz:sites:openCurrent', () => {
-    const site = SiteService.openCurrent()
-    return site ? ok(site) : fail(SiteService.quotaMessage() || '还没有站点')
-  })
+  ipcMain.handle('jz:sites:openCurrent', () => ok(SiteService.openCurrent()))
   ipcMain.handle('jz:sites:touch', (_e, payload: { id?: string; name?: string }) => {
     const site = SiteService.touch(
       payload?.id ? String(payload.id) : undefined,
@@ -128,14 +163,89 @@ export function registerIpc(): void {
   ipcMain.handle('jz:build:setPhase', (_e, payload: { phase: BuildPhase }) => {
     return ok(BuildFlowService.setPhase(payload.phase))
   })
+  ipcMain.handle('jz:build:startDev', async () => {
+    try {
+      return ok(await startDevKickoff())
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : String(error))
+    }
+  })
+  ipcMain.handle('jz:build:getDevMode', () => ok(BuildFlowService.getDevMode()))
+  ipcMain.handle('jz:build:setDevMode', (_e, payload: { mode?: string }) => {
+    const mode = payload?.mode === 'talk' || payload?.mode === 'bug' ? payload.mode : 'build'
+    return ok(BuildFlowService.setDevMode(mode))
+  })
   ipcMain.handle('jz:build:messages', (_e, payload: { phase?: BuildChatPhase }) => {
-    const phase = payload?.phase === 'proto' ? 'proto' : 'need'
+    const phase = payload?.phase === 'proto' || payload?.phase === 'dev' ? payload.phase : 'need'
     return ok(messagesForUi(phase))
   })
   ipcMain.handle('jz:build:panel', () => ok(readPanel()))
+  ipcMain.handle('jz:build:localSiteStatus', async () => {
+    try {
+      return ok(await localSiteStatus())
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : String(error))
+    }
+  })
+  ipcMain.handle('jz:build:setupLocalSite', async () => {
+    try {
+      return ok(await setupLocalSite())
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : String(error))
+    }
+  })
+  ipcMain.handle('jz:build:downloadSource', async () => {
+    try {
+      return ok(await downloadLocalSource())
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : String(error))
+    }
+  })
+  ipcMain.handle('jz:build:installSite', async () => {
+    try {
+      return ok(await installLocalSite())
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : String(error))
+    }
+  })
   ipcMain.handle('jz:build:savePanel', (_e, payload: { panel?: NeedPanelState }) => {
     if (!payload?.panel) return ok(readPanel())
-    return ok(writePanel(payload.panel))
+    const before = readPanel()
+    const saved = writePanel(payload.panel)
+    if (before.wechat !== saved.wechat || before.wechatMode !== saved.wechatMode || before.wechatQr !== saved.wechatQr) {
+      try {
+        refreshSavedFloats()
+      } catch (error) {
+        console.warn('[proto] 微信客服更新失败', error instanceof Error ? error.message : error)
+      }
+    }
+    return ok(saved)
+  })
+  ipcMain.handle('jz:build:wechatQr', () => ok(wechatQrSrc(readPanel())))
+  ipcMain.handle('jz:build:saveWechatQr', (_e, payload: { data?: string; chat?: boolean }) => {
+    const m = /^data:image\/(png|jpe?g);base64,([A-Za-z0-9+/=]+)$/.exec(String(payload?.data || ''))
+    if (!m) return fail('只收 png 或 jpg 图片')
+    const bytes = Buffer.from(m[2], 'base64')
+    if (bytes.length > 2 * 1024 * 1024) return fail('二维码图片超过 2MB，请压缩后再传')
+    const png = bytes[0] === 0x89 && bytes[1] === 0x50
+    const jpg = bytes[0] === 0xff && bytes[1] === 0xd8
+    if (!png && !jpg) return fail('只收 png 或 jpg 图片')
+    try {
+      const panel = saveWechatQr(bytes)
+      try {
+        refreshSavedFloats()
+      } catch (error) {
+        console.warn('[proto] 微信客服更新失败', error instanceof Error ? error.message : error)
+      }
+      if (!payload?.chat) return ok({ panel, src: wechatQrSrc(panel) })
+      appendMessages('need', [
+        { role: 'user', text: '这是微信二维码', images: [{ title: '微信二维码', file: panel.wechatQr }] },
+        { role: 'ai', text: '已存为微信二维码。右侧「补充信息 → 微信客服」已切到「上传二维码」，原型和开发都会用这张。' }
+      ])
+      return ok({ panel, src: wechatQrSrc(panel), messages: messagesForUi('need') })
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : String(error))
+    }
   })
   ipcMain.handle(
     'jz:build:updatePalette',
@@ -159,7 +269,8 @@ export function registerIpc(): void {
     return ok(readPanel())
   })
   ipcMain.handle('jz:build:chat', async (_e, payload: { phase?: BuildChatPhase; text?: string; files?: { name?: string; data?: string }[] }) => {
-    const phase = payload?.phase === 'proto' ? 'proto' : 'need'
+    if (AuthService.trialEnded()) return fail('体验时间已结束，请升级套餐')
+    const phase = payload?.phase === 'proto' || payload?.phase === 'dev' ? payload.phase : 'need'
     const files = Array.isArray(payload?.files)
       ? payload.files
           .filter((file) => file && typeof file.data === 'string' && file.data)
@@ -171,7 +282,14 @@ export function registerIpc(): void {
       return fail(error instanceof Error ? error.message : '发送失败')
     }
   })
-  ipcMain.handle('jz:build:prototypeHtml', () => ok(readPrototypeHtml()))
+  ipcMain.handle('jz:build:prototypeHtml', () => {
+    try {
+      refreshSavedFloats()
+    } catch (error) {
+      console.warn('[proto] 补右下角按钮失败', error instanceof Error ? error.message : error)
+    }
+    return ok(readPrototypeHtml())
+  })
   ipcMain.handle('jz:build:prototypePages', () => ok(readPrototypePages()))
   ipcMain.handle(
     'jz:build:savePrototypePage',
@@ -193,6 +311,7 @@ export function registerIpc(): void {
     return ok(appendNeedChange(kind, line))
   })
   ipcMain.handle('jz:build:startProto', async () => {
+    if (AuthService.trialEnded()) return fail('体验时间已结束，请升级套餐')
     try {
       return ok(await startProtoChat())
     } catch (error) {
@@ -200,6 +319,7 @@ export function registerIpc(): void {
     }
   })
   ipcMain.handle('jz:build:repairProto', async () => {
+    if (AuthService.trialEnded()) return fail('体验时间已结束，请升级套餐')
     try {
       return ok(await repairProtoPages())
     } catch (error) {
@@ -228,12 +348,14 @@ export function registerIpc(): void {
 
   ipcMain.handle('app:getInfo', () => ok({ name: PRODUCT_NAME, stub: true }))
 
-  ipcMain.handle('jz:tour:get', () => ok(TourService.get()))
-  ipcMain.handle('jz:tour:complete', () => ok(TourService.complete()))
+  ipcMain.handle('jz:tour:get', (_e, phone?: string) => ok(TourService.get(String(phone || ''))))
+  ipcMain.handle('jz:tour:complete', (_e, phone?: string) => ok(TourService.complete(String(phone || ''))))
   ipcMain.handle('jz:tour:reset', () => ok(TourService.reset()))
 
   registerWorkspaceIpc()
   registerLocalEnvIpc()
   registerServerIpc()
+  registerDeployIpc()
   registerPreviewIpc()
+  registerUpgradeIpc()
 }

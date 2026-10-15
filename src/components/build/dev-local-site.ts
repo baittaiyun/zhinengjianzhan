@@ -8,9 +8,9 @@ export type DevLocalSite = {
 }
 
 export const DEV_LOCAL_SITE: DevLocalSite = {
-  host: 'cesee.test',
-  frontUrl: 'http://cesee.test/',
-  adminUrl: 'http://cesee.test/admin.php/index/login',
-  adminUser: 'admin',
-  adminPass: 'admin888'
+  host: '',
+  frontUrl: '',
+  adminUrl: '',
+  adminUser: '',
+  adminPass: ''
 }

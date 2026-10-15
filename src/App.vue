@@ -3,6 +3,7 @@ import { computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import TitleBar from '@/components/shell/TitleBar.vue'
 import InstallSplash from '@/components/shell/InstallSplash.vue'
+import UpgradeDialog from '@/components/upgrade/UpgradeDialog.vue'
 import {
   closeInstallSplash,
   installSplashOpen,
@@ -32,5 +33,6 @@ const isFullBleed = computed(() => route.path === '/login')
     <div v-if="isFullBleed" class="drag-top is-login"></div>
     <TitleBar :web="webChrome" />
     <router-view />
+    <UpgradeDialog v-if="!webChrome" />
   </div>
 </template>

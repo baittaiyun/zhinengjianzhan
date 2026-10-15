@@ -36,7 +36,7 @@ function findTarget(id: string): HTMLElement | null {
 
 function minSizeFor(target: string): { w: number; h: number } {
   if (target === 'sites-main') return { w: 200, h: 180 }
-  if (target === 'models-panel') return { w: 200, h: 120 }
+  if (target === 'models-panel' || target === 'preview-panel') return { w: 200, h: 120 }
   return { w: 40, h: 24 }
 }
 

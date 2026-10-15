@@ -1,3 +1,8 @@
+import type { DashboardStats } from '../../src/shared/dashboard-stats'
+import type { UpgradeGate, UpgradeProgress, UpgradeSnapshot } from '../../src/shared/upgrade'
+
+export type { UpgradeGate, UpgradeProgress, UpgradeSnapshot }
+
 export type StubUser = {
   name: string
   phone: string
@@ -34,6 +39,7 @@ export type StubSite = {
 }
 
 export type BuildPhase = 'need' | 'proto' | 'dev' | 'deploy'
+export type DevMode = 'talk' | 'build' | 'bug'
 
 export type ChatSwatch = { label: string; color: string }
 export type ChatPalette = { id?: string; title: string; colors: ChatSwatch[] }
@@ -68,6 +74,23 @@ export type ConfirmedNeedSpec = {
   pages: PanelPage[]
 }
 
+export type LocalSiteStatus = {
+  ready: boolean
+  hasSource: boolean
+  installed: boolean
+  name: string
+  host: string
+  root: string
+  frontUrl: string
+  adminUrl: string
+  adminUser: string
+  adminPass: string
+  developed: boolean
+  envName: string
+  note: string
+  files: string[]
+}
+
 export type NeedPanelState = {
   brand: string
   industry: string
@@ -85,6 +108,11 @@ export type NeedPanelState = {
   needBaseline: ConfirmedNeedSpec | null
   protoSpec: ConfirmedNeedSpec | null
   devSpec: ConfirmedNeedSpec | null
+  wechat: string
+  wechatQr: string
+  wechatMode: '' | 'client' | 'placeholder' | 'none'
+  must: string[]
+  mustNot: string[]
 }
 
 export type ModelSlotId = 'need' | 'design' | 'code' | 'image'
@@ -197,6 +225,22 @@ export type BtServer = {
   detail: string
 }
 
+export type DeployStepState = 'wait' | 'now' | 'done' | 'warn' | 'fail'
+export type DeployStep = { id: string; label: string; detail: string; state: DeployStepState }
+export type DeployCheck = { ok: boolean; missing: string[]; notes: string[] }
+export type DeployResult = { siteUrl: string; adminUrl: string; first: boolean; warnings: string[] }
+export type DeployLast = {
+  domain: string
+  serverId: string
+  siteUrl: string
+  adminUrl: string
+  adminUser: string
+  adminPass: string
+  at: string
+  steps: DeployStep[]
+  warnings: string[]
+}
+
 export type CloudflarePreviewConfig = {
   accountId: string
   projectName: string
@@ -214,6 +258,14 @@ export type ProtoWork = {
   page?: { name: string; html: string }
 }
 
+export type DevWork = {
+  coding: boolean
+  file: string
+  files: string[]
+  note: string
+  done?: boolean
+}
+
 export type CloudflarePreviewPublishResult = {
   url: string
   deploymentId: string
@@ -226,12 +278,18 @@ export type ElectronAPI = {
     minimize: () => Promise<IpcOk<boolean>>
     toggleMaximize: () => Promise<IpcOk<boolean>>
     close: () => Promise<IpcOk<boolean>>
+    trace: (line: string) => void
   }
   shell: {
     openExternal: (url: string) => Promise<IpcOk<boolean>>
   }
+  dashboard: {
+    get: () => Promise<IpcOk<DashboardStats>>
+  }
   auth: {
-    login: (phone: string) => Promise<IpcOk<StubUser>>
+    login: (phone: string, password: string) => Promise<IpcResult<StubUser>>
+    plans: () => Promise<IpcResult<{ mode: string; kefu_qr?: string; plans: { id: number; name: string; price: string | number; days: number; siteLimit: number | null; intro?: string }[] }>>
+    buy: (planId: number) => Promise<IpcResult<{ mode: string; code_url?: string; plan?: { name: string; price: number } }>>
     logout: () => Promise<IpcOk<boolean>>
     session: () => Promise<IpcOk<StubUser | null>>
     updateProfile: (payload: ProfileUpdate) => Promise<IpcOk<StubUser | null>>
@@ -243,7 +301,7 @@ export type ElectronAPI = {
     create: () => Promise<IpcResult<StubSite>>
     quota: () => Promise<IpcOk<SiteQuota>>
     open: (id: string) => Promise<IpcResult<StubSite>>
-    openCurrent: () => Promise<IpcResult<StubSite>>
+    openCurrent: () => Promise<IpcOk<StubSite | null>>
     touch: (payload?: { id?: string; name?: string }) => Promise<IpcResult<StubSite>>
     remove: (id: string) => Promise<IpcResult<boolean>>
   }
@@ -255,14 +313,19 @@ export type ElectronAPI = {
   build: {
     getPhase: () => Promise<IpcOk<BuildPhase>>
     setPhase: (phase: BuildPhase) => Promise<IpcOk<BuildPhase>>
-    messages: (phase: 'need' | 'proto') => Promise<IpcOk<ChatMsg[]>>
+    getDevMode: () => Promise<IpcOk<DevMode>>
+    setDevMode: (mode: DevMode) => Promise<IpcOk<DevMode>>
+    startDev: () => Promise<IpcResult<{ message: ChatMsg; panel: NeedPanelState }>>
+    messages: (phase: 'need' | 'proto' | 'dev') => Promise<IpcOk<ChatMsg[]>>
     panel: () => Promise<IpcOk<NeedPanelState>>
     savePanel: (panel: NeedPanelState) => Promise<IpcOk<NeedPanelState>>
-    chat: (payload: { phase: 'need' | 'proto'; text: string; files?: { name: string; data: string }[] }) => Promise<IpcResult<{ message: ChatMsg; panel: NeedPanelState }>>
+    wechatQr: () => Promise<IpcOk<string>>
+    saveWechatQr: (data: string, chat?: boolean) => Promise<IpcResult<{ panel: NeedPanelState; src: string; messages?: ChatMsg[] }>>
+    chat: (payload: { phase: 'need' | 'proto' | 'dev'; text: string; files?: { name: string; data: string }[] }) => Promise<IpcResult<{ message: ChatMsg; panel: NeedPanelState }>>
     startProto: () => Promise<IpcResult<{ panel: NeedPanelState; html: string }>>
     repairProto: () => Promise<IpcResult<{ panel: NeedPanelState; html: string }>>
     prototypeHtml: () => Promise<IpcOk<string>>
-    prototypePages: () => Promise<IpcOk<{ name: string; html: string }[]>>
+    prototypePages: () => Promise<IpcOk<{ name: string; html: string; file?: string }[]>>
     savePrototypePage: (payload: {
       name: string
       html: string
@@ -273,6 +336,7 @@ export type ElectronAPI = {
       line: string
     }) => Promise<IpcOk<NeedPanelState>>
     onProtoWork: (handler: (work: ProtoWork) => void) => () => void
+    onDevWork: (handler: (work: DevWork) => void) => () => void
     onChatPush: (handler: (payload: { phase: 'need' | 'proto'; message: ChatMsg }) => void) => () => void
     updatePalette: (payload: {
       phase: 'need' | 'proto'
@@ -282,6 +346,10 @@ export type ElectronAPI = {
       color: string
     }) => Promise<IpcOk<NeedPanelState>>
     updateSelectedSwatch: (payload: { label: string; color: string }) => Promise<IpcOk<NeedPanelState>>
+    localSiteStatus: () => Promise<IpcResult<LocalSiteStatus>>
+    setupLocalSite: () => Promise<IpcResult<LocalSiteStatus>>
+    downloadSource: () => Promise<IpcResult<LocalSiteStatus>>
+    installSite: () => Promise<IpcResult<LocalSiteStatus>>
   }
   model: {
     list: () => Promise<IpcOk<ModelSlot[]>>
@@ -294,8 +362,8 @@ export type ElectronAPI = {
     write: (payload: { path: string; content: string }) => Promise<IpcResult<{ path: string }>>
   }
   tour: {
-    get: () => Promise<IpcOk<TourState>>
-    complete: () => Promise<IpcOk<TourState>>
+    get: (phone: string) => Promise<IpcOk<TourState>>
+    complete: (phone: string) => Promise<IpcOk<TourState>>
     reset: () => Promise<IpcOk<TourState>>
   }
   localenv: {
@@ -316,7 +384,19 @@ export type ElectronAPI = {
     remove: (payload: { id: string }) => Promise<IpcResult<BtServer[]>>
     test: (payload: { id: string }) => Promise<IpcResult<BtServer>>
     localAddress: () => Promise<IpcResult<LocalAddress>>
+  },
+  deploy: {
+    check: (payload: { serverId: string }) => Promise<IpcResult<DeployCheck>>
+    run: (payload: { serverId: string; domain: string }) => Promise<IpcResult<DeployResult>>
+    last: () => Promise<IpcResult<DeployLast[]>>
+    onProgress: (handler: (steps: DeployStep[]) => void) => () => void
   }
+  upgrade: {
+    snapshot: (refresh?: boolean) => Promise<IpcResult<UpgradeSnapshot>>
+    gate: () => Promise<IpcOk<UpgradeGate>>
+    install: (id: number) => Promise<IpcResult<boolean>>
+    onProgress: (handler: (progress: UpgradeProgress) => void) => () => void
+  },
   preview: {
     config: () => Promise<IpcOk<CloudflarePreviewConfig>>
     saveConfig: (payload: {

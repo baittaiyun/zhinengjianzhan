@@ -1,12 +1,15 @@
 import crypto from 'crypto'
 import fs from 'fs'
+import os from 'os'
 import path from 'path'
-import { app, BrowserWindow } from 'electron'
+import { BrowserWindow } from 'electron'
+import { accountDir } from '../auth/userScope'
+import { readVaultBuffer, readVaultText, writeVaultBuffer, writeVaultText } from '../auth/VaultService'
 import { peekSiteSession } from '../agent/buildSession'
 import { isDeliverablePrototypeHtml, isStubPrototypeHtml } from '../../../src/utils/protoHtmlValid'
 
 function shotPath(id: string): string {
-  return path.join(app.getPath('userData'), 'sites', id, 'card.png')
+  return path.join(accountDir(), 'sites', id, 'card.png')
 }
 
 function stampPath(id: string): string {
@@ -23,14 +26,14 @@ function homeHtml(id: string): string {
 }
 
 export function cardShotDataUrl(id: string): string {
-  const file = shotPath(id)
-  if (!fs.existsSync(file)) return ''
-  return `data:image/png;base64,${fs.readFileSync(file).toString('base64')}`
+  const buf = readVaultBuffer(shotPath(id))
+  if (!buf) return ''
+  return `data:image/png;base64,${buf.toString('base64')}`
 }
 
 async function captureOnce(id: string, html: string): Promise<void> {
   const dest = shotPath(id)
-  const src = path.join(path.dirname(dest), 'card-src.html')
+  const src = path.join(os.tmpdir(), `jz-card-${id}-${Date.now()}.html`)
   fs.mkdirSync(path.dirname(dest), { recursive: true })
   fs.writeFileSync(src, html, 'utf-8')
   const win = new BrowserWindow({
@@ -53,8 +56,8 @@ async function captureOnce(id: string, html: string): Promise<void> {
     await painted
     const image = await win.webContents.capturePage()
     if (image.isEmpty()) return
-    fs.writeFileSync(dest, image.resize({ width: 720 }).toPNG())
-    fs.writeFileSync(stampPath(id), crypto.createHash('sha1').update(html).digest('hex'), 'utf-8')
+    writeVaultBuffer(dest, image.resize({ width: 720 }).toPNG())
+    writeVaultText(stampPath(id), crypto.createHash('sha1').update(html).digest('hex'))
   } finally {
     if (!win.isDestroyed()) win.destroy()
     fs.rmSync(src, { force: true })
@@ -66,7 +69,7 @@ export async function refreshCardShots(ids: string[]): Promise<void> {
     const html = homeHtml(id)
     if (!html) continue
     const stamp = crypto.createHash('sha1').update(html).digest('hex')
-    if (fs.existsSync(shotPath(id)) && fs.existsSync(stampPath(id)) && fs.readFileSync(stampPath(id), 'utf-8') === stamp) {
+    if (fs.existsSync(shotPath(id)) && readVaultText(stampPath(id)) === stamp) {
       continue
     }
     try {

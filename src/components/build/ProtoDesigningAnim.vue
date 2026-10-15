@@ -1,5 +1,9 @@
 <script setup lang="ts">
-defineProps<{ compact?: boolean }>()
+import { computed } from 'vue'
+import LiveStatusText from '@/components/build/LiveStatusText.vue'
+
+const props = defineProps<{ compact?: boolean; caption?: string }>()
+const shown = computed(() => props.caption?.trim() || '正在设计中')
 </script>
 
 <template>
@@ -25,7 +29,8 @@ defineProps<{ compact?: boolean }>()
       </div>
       <div class="scan" aria-hidden="true" />
     </div>
-    <div class="progress" role="progressbar" aria-label="正在设计">
+    <p class="caption"><LiveStatusText :text="shown" /></p>
+    <div class="progress" role="progressbar" :aria-label="shown">
       <div class="progress-track"><div class="progress-bar" /></div>
     </div>
   </div>
@@ -76,6 +81,7 @@ defineProps<{ compact?: boolean }>()
   position:absolute;inset:0;background:linear-gradient(180deg,transparent,rgba(23,71,255,.06),transparent);
   animation:scan 2.8s linear infinite;pointer-events:none;
 }
+.caption{margin:0;font-size:13px;font-weight:600;color:#344054;}
 .progress{width:min(280px,78%);}
 .compact .progress{width:160px;}
 .progress-track{height:4px;border-radius:999px;background:#e4e7ec;overflow:hidden;}

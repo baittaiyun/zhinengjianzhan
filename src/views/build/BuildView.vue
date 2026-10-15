@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import type { BuildPhase, NeedPanelState, ProtoWork } from '../../../electron/preload/api'
+import type { BuildPhase, DevMode, DevWork, NeedPanelState, ProtoWork } from '../../../electron/preload/api'
 import type { ProtoAiEditPayload } from '@/components/build/proto-edit-types'
 import * as buildApi from '@/api/build'
 import { openCurrentSite, openSite } from '@/api/sites'
@@ -18,6 +18,7 @@ const route = useRoute()
 const router = useRouter()
 const siteId = ref('')
 const phase = ref<BuildPhase>('need')
+const devMode = ref<DevMode>('build')
 const switchOpen = ref(false)
 const needPanel = ref<{ applyState: (panel: NeedPanelState) => void } | null>(null)
 const chatPane = ref<{ prefillDraft: (text: string) => void } | null>(null)
@@ -25,8 +26,29 @@ const protoHtml = ref('')
 const protoHandoff = ref(false)
 const protoCoding = ref(false)
 const protoWork = ref<ProtoWork | null>(null)
+const devBooting = ref(false)
+const devDone = ref(false)
+const devFile = ref('')
+const devNote = ref('')
+const protoAnimCaption = computed(() => {
+  const writing = protoWork.value?.pages.find((page) => page.state === 'writing')
+  return writing ? `正在设计「${writing.name}」` : '正在设计中'
+})
 let designRun = false
 let stopProtoWork: (() => void) | null = null
+let stopDevWork: (() => void) | null = null
+
+function onDeveloped(done: boolean) {
+  if (devBooting.value) return
+  devDone.value = done
+}
+
+function onDevWork(work: DevWork) {
+  devBooting.value = work.coding
+  devNote.value = work.note || ''
+  if (work.file) devFile.value = work.file
+  if (typeof work.done === 'boolean') devDone.value = work.done
+}
 
 function onProtoWork(work: ProtoWork) {
   protoWork.value = work
@@ -76,14 +98,20 @@ async function loadSavedPrototype() {
 async function syncSite() {
   const requested = String(route.query.site || '')
   const site = requested ? await openSite(requested) : await openCurrentSite()
+  if (!site) {
+    siteId.value = ''
+    return
+  }
   const siteChanged = site.id !== siteId.value
   if (siteChanged) {
     designRun = false
     protoHtml.value = ''
     protoHandoff.value = false
+    devDone.value = false
   }
   siteId.value = site.id
   phase.value = await buildApi.getPhase()
+  if (phase.value === 'dev') devMode.value = await buildApi.getDevMode()
   if (phase.value === 'proto') await loadSavedPrototype()
   else protoHtml.value = ''
   if (requested !== site.id) {
@@ -93,11 +121,13 @@ async function syncSite() {
 
 onMounted(() => {
   stopProtoWork = window.electronAPI.build.onProtoWork(onProtoWork)
+  stopDevWork = window.electronAPI.build.onDevWork(onDevWork)
   void syncSite()
 })
 
 onUnmounted(() => {
   stopProtoWork?.()
+  stopDevWork?.()
 })
 
 watch(
@@ -107,8 +137,38 @@ watch(
   }
 )
 
+async function startDevRun(setDevPhase: boolean) {
+  devDone.value = false
+  devBooting.value = true
+  devNote.value = '安装中'
+  devFile.value = ''
+  if (setDevPhase) {
+    phase.value = await buildApi.setPhase('dev')
+    devMode.value = await buildApi.getDevMode()
+  }
+  try {
+    await window.electronAPI.build.startDev()
+  } finally {
+    devBooting.value = false
+  }
+}
+
+async function confirmProto() {
+  await startDevRun(true)
+}
+
+async function continueDev() {
+  await startDevRun(false)
+}
+
 async function setPhase(next: BuildPhase) {
+  if (next === 'deploy' && !devDone.value) return
   phase.value = await buildApi.setPhase(next)
+  if (phase.value === 'dev') devMode.value = await buildApi.getDevMode()
+}
+
+async function pickDevMode(next: DevMode) {
+  devMode.value = await buildApi.setDevMode(next)
 }
 
 watch(phase, () => {
@@ -148,17 +208,27 @@ async function pickSite(id: string) {
 <template>
   <div class="build">
     <header class="build-top" data-tour="build-flow">
-      <FlowStepsBar :phase="phase" :pulse="protoHandoff" @select-phase="setPhase" />
+      <FlowStepsBar :phase="phase" :pulse="protoHandoff" :deploy-enabled="devDone" @select-phase="setPhase" />
     </header>
-    <div v-if="siteId" class="build-body" :class="{ 'proto-handoff': protoHandoff }">
+    <div v-if="!siteId" class="build-empty">
+      <p>还没有站点</p>
+      <button type="button" class="btn btn-primary" @click="router.push('/dashboard')">去工作台创建</button>
+    </div>
+    <div v-else class="build-body" :class="{ 'proto-handoff': protoHandoff }">
       <ChatPane
+        v-if="phase !== 'deploy'"
         ref="chatPane"
         :key="`${siteId}-${phase}`"
         :phase="phase"
+        :dev-mode="phase === 'dev' ? devMode : undefined"
+        :booting="devBooting"
         :designing="protoHandoff"
+        :boot-file="devFile"
+        :boot-note="devNote"
         :work="protoWork"
         @panel="onPanel"
         @switch-site="switchOpen = true"
+        @dev-mode="pickDevMode"
       />
       <div class="right" :class="{ 'proto-enter': protoHandoff }">
         <NeedPanel v-if="phase === 'need'" :key="siteId" ref="needPanel" @confirm="confirmNeed" />
@@ -168,11 +238,22 @@ async function pickSite(id: string) {
           :html="protoHtml"
           :first-draw="protoHandoff"
           :coding="protoCoding"
-          @confirm="setPhase('dev')"
+          :caption="protoAnimCaption"
+          @confirm="confirmProto"
           @ai-edit="onProtoAiEdit"
         />
-        <DevPanel v-else-if="phase === 'dev'" :key="siteId" @confirm="setPhase('deploy')" />
-        <DeployPanel v-else :key="siteId" />
+        <DevPanel
+          v-else-if="phase === 'dev'"
+          :key="siteId"
+          :writing="devBooting"
+          :focus-path="devFile"
+          :note="devNote"
+          :dev-done="devDone"
+          @developed="onDeveloped"
+          @continue-dev="continueDev"
+          @confirm="setPhase('deploy')"
+        />
+        <DeployPanel v-else :key="siteId" @switch-site="switchOpen = true" />
       </div>
     </div>
     <SiteSwitchDrawer
@@ -190,6 +271,11 @@ async function pickSite(id: string) {
   flex:0 0 44px;height:44px;padding:0 138px 0 0;border-bottom:1px solid var(--line);
   background:#fff;display:flex;align-items:center;justify-content:center;
 }
+.build-empty{
+  flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;
+  color:var(--sub);
+}
+.build-empty p{margin:0;font-size:14px;}
 .build-body{flex:1;display:flex;min-height:0;}
 .build-body.proto-handoff :deep(.chat-col){animation:chat-handoff .5s ease;}
 @keyframes chat-handoff{from{opacity:.55;}to{opacity:1;}}

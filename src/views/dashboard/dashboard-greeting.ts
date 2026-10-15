@@ -1,10 +1,11 @@
-export type DayPeriod = 'lateNight' | 'morning' | 'noon' | 'evening'
+export type DayPeriod = 'lateNight' | 'morning' | 'noon' | 'afternoon' | 'evening'
 
-/** 深夜 22–6 · 早上 6–11 · 中午 11–14 · 晚上 14–22 */
+/** 深夜 22–6 · 早上 6–11 · 中午 11–14 · 下午 14–18 · 晚上 18–22 */
 export function getDayPeriod(hour = new Date().getHours()): DayPeriod {
   if (hour >= 22 || hour < 6) return 'lateNight'
   if (hour < 11) return 'morning'
   if (hour < 14) return 'noon'
+  if (hour < 18) return 'afternoon'
   return 'evening'
 }
 
@@ -12,6 +13,7 @@ const GREET_LABEL: Record<DayPeriod, string> = {
   lateNight: '深夜好',
   morning: '早上好',
   noon: '中午好',
+  afternoon: '下午好',
   evening: '晚上好'
 }
 
@@ -33,6 +35,12 @@ const MOTIVATIONAL: Record<DayPeriod, string[]> = {
     '上午的积累，下午换成可见的进度条。',
     '吃口饭，回来把原型再打磨一轮。',
     '稳住节奏，比一口气赶工更长久。'
+  ],
+  afternoon: [
+    '下午适合把上午定下的页面做出来。',
+    '再往前推一小节，下班前就能看到变化。',
+    '把还没确认的需求收一收，后面会轻松很多。',
+    '稳住节奏，比一口气赶完更稳。'
   ],
   evening: [
     '收工前再看一眼数据，明天从哪继续一目了然。',

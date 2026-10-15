@@ -18,8 +18,10 @@ export function hasSiteHeader(html: string): boolean {
   return /class=["'][^"']*\b(site-header|nav-main|main-nav)\b/i.test(html)
 }
 
+/** 引语、插图、文章卡里的 <footer> 不是网站页脚 */
 export function hasSiteFooter(html: string): boolean {
-  return /<footer[\s>]/i.test(html) || /class=["'][^"']*\bfooter\b/i.test(html)
+  const page = html.replace(/<(blockquote|figure|article|aside)\b[\s\S]*?<\/\1>/gi, '')
+  return /<footer[\s>]/i.test(page) || /class=["'][^"']*\bfooter\b/i.test(page)
 }
 
 /** 可交付的一页：结构闭合，且含导航与页脚（配图前允许 {{占位}}） */

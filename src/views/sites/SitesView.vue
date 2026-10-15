@@ -23,7 +23,7 @@ const q = ref('')
 const statusFilter = ref<StatusFilter>('all')
 const hint = ref('')
 const page = ref(1)
-const quota = ref<SiteQuota>({ used: 0, limit: 5, reached: false, plan: '专业版' })
+const quota = ref<SiteQuota>({ used: 0, limit: 0, reached: false, plan: '未开通' })
 
 async function reload() {
   sites.value = await listSites()

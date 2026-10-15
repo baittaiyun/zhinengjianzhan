@@ -1,6 +1,6 @@
 {
   "name": "jianzhan-zhiniao-2",
-  "version": "0.0.0",
+  "version": "1.0.0",
   "description": "建站智脑 2.0 · 桌面壳（stub，未接业务）",
   "main": "./out/main/index.js",
   "author": "四川柏态云科技有限公司",
@@ -31,6 +31,7 @@
     "echarts": "^6.1.0",
     "mammoth": "^1.12.3",
     "pinia": "^2.3.0",
+    "qrcode": "^1.5.4",
     "unpdf": "^1.8.1",
     "vue": "^3.5.13",
     "vue-echarts": "^8.3.0",

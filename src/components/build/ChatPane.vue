@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import type { BuildPhase, ChatMsg, ChatPalette, ChatSwatch, ModelSlotId, NeedPanelState, ProtoImageWork, ProtoWork } from '../../../electron/preload/api'
+import type { BuildPhase, ChatMsg, ChatPalette, ChatSwatch, DevMode, ModelSlotId, NeedPanelState, ProtoImageWork, ProtoWork } from '../../../electron/preload/api'
 import BrandMark from '@/components/brand/BrandMark.vue'
 import defaultAvatar from '@/assets/default-avatar.png'
 import { useSessionStore } from '@/stores/session'
@@ -11,15 +11,25 @@ import { enrichPaletteTitles, promisesPaletteBlocks } from '@/utils/paletteTitle
 import { currentSite, touchSite } from '@/api/sites'
 import SaveDraftDialog from '@/components/build/SaveDraftDialog.vue'
 import ProtoDesigningAnim from '@/components/build/ProtoDesigningAnim.vue'
+import LiveStatusText from '@/components/build/LiveStatusText.vue'
+import DevModeBar from '@/components/build/DevModeBar.vue'
 
-const props = defineProps<{ phase: BuildPhase; designing?: boolean; work?: ProtoWork | null }>()
-const emit = defineEmits<{ panel: [NeedPanelState]; switchSite: [] }>()
+const props = defineProps<{
+  phase: BuildPhase
+  designing?: boolean
+  work?: ProtoWork | null
+  devMode?: DevMode
+  booting?: boolean
+  bootFile?: string
+  bootNote?: string
+}>()
+const emit = defineEmits<{ panel: [NeedPanelState]; switchSite: []; devMode: [DevMode] }>()
 
 const pageHeadline = computed(() => {
   const pages = props.work?.pages || []
   const writing = pages.find((page) => page.state === 'writing')
   const shown = pages.filter((page) => page.state === 'shown').length
-  if (writing) return `正在写${writing.name}`
+  if (writing) return `正在写「${writing.name}」`
   if (pages.length && shown === pages.length) return `${shown} 页都已显示`
   return shown ? `已显示 ${shown}/${pages.length}` : '准备中'
 })
@@ -27,7 +37,7 @@ const pageHeadline = computed(() => {
 const imageHeadline = computed(() => {
   const images = props.work?.images || []
   const drawing = images.find((image) => image.state === 'drawing')
-  if (drawing) return `${drawing.page} ${drawing.done}/${drawing.total}`
+  if (drawing) return `正在给「${drawing.page}」配图 ${drawing.done}/${drawing.total}`
   if (images.length && images.every((image) => image.state === 'done')) return '已完成'
   if (images.some((image) => image.state !== 'wait')) return '进行中'
   return '还没开始'
@@ -47,14 +57,9 @@ let savedTimer = 0
 
 const userAvatar = computed(() => session.user?.avatar || defaultAvatar)
 
-const later: Record<'dev' | 'deploy', ChatMsg[]> = {
-  dev: [
-    { role: 'ai', text: '开发阶段还没接上模型。先把需求和原型测完。' }
-  ],
-  deploy: [
-    { role: 'ai', text: '上线阶段还没接上模型。先把需求和原型测完。' }
-  ]
-}
+const laterDeploy: ChatMsg[] = [
+  { role: 'ai', text: '上线阶段还没接上模型。先把需求和原型测完。' }
+]
 
 const messages = ref<ChatMsg[]>([])
 const draft = ref('')
@@ -62,15 +67,32 @@ const pendingFiles = ref<{ name: string; data: string }[]>([])
 const fileInput = ref<HTMLInputElement | null>(null)
 const draggingFile = ref(false)
 const dropNote = ref('')
+const pendingQr = ref<{ name: string; data: string } | null>(null)
+const QR_WORD = /二维码|微信/
 let dragDepth = 0
 const sending = ref(false)
 const online = ref(false)
 const scroller = ref<HTMLElement | null>(null)
-const composer = ref<HTMLInputElement | null>(null)
+const composer = ref<HTMLTextAreaElement | null>(null)
 const typing = ref<{ index: number; phase: 'think' | 'answer'; count: number } | null>(null)
 const thinkOpen = ref<Record<number, boolean>>({})
 let typeTimer = 0
 let protoKickoffStarted = false
+
+const handoffCaption = computed(() => {
+  if (props.phase === 'dev') return props.bootNote || '开发中'
+  const writing = props.work?.pages.find((page) => page.state === 'writing')
+  return writing ? `正在设计「${writing.name}」` : '正在设计中'
+})
+
+const pageBusy = computed(() => (props.work?.pages || []).some((page) => page.state === 'writing'))
+const imageBusy = computed(() => (props.work?.images || []).some((image) => image.state === 'drawing'))
+
+const waitText = computed(() => {
+  if (props.phase === 'proto') return '原型师正在回'
+  if (props.phase === 'dev') return '程序员正在回'
+  return '正在想，出样图时要多等一会儿'
+})
 
 const phaseName: Record<BuildPhase, string> = {
   need: '需求',
@@ -235,8 +257,8 @@ async function load() {
   thinkOpen.value = {}
   await refreshOnline()
   if (protoKickoffStarted && sending.value) return
-  if (props.phase === 'dev' || props.phase === 'deploy') {
-    messages.value = later[props.phase].map((item) => ({ ...item }))
+  if (props.phase === 'deploy') {
+    messages.value = laterDeploy.map((item) => ({ ...item }))
     return
   }
   const res = await window.electronAPI.build.messages(props.phase)
@@ -246,6 +268,16 @@ async function load() {
 }
 
 watch(() => props.phase, () => { void load() }, { immediate: true })
+watch(
+  () => props.booting,
+  (now, prev) => {
+    if (!prev || now) return
+    void load().then(() => {
+      const last = messages.value.length - 1
+      if (last >= 0 && messages.value[last]?.role === 'ai') playType(last)
+    })
+  }
+)
 window.addEventListener('focus', onWinFocus)
 
 type ReplyBlock = { kind: 'p'; text: string } | { kind: 'items'; items: string[] }
@@ -399,6 +431,54 @@ function readPicked(list: FileList | File[] | null) {
   })
 }
 
+function isQrImage(file: File): boolean {
+  return /^image\/(png|jpeg)$/.test(file.type) || /\.(png|jpe?g)$/i.test(file.name)
+}
+
+function takeImage(file: File) {
+  const reader = new FileReader()
+  reader.onload = () => {
+    const data = String(reader.result || '')
+    if (QR_WORD.test(draft.value)) void saveQr(data)
+    else pendingQr.value = { name: file.name, data }
+  }
+  reader.readAsDataURL(file)
+}
+
+async function saveQr(data: string) {
+  pendingQr.value = null
+  const res = await window.electronAPI.build.saveWechatQr(data, true)
+  if (!res.ok) {
+    messages.value.push({ role: 'ai', text: res.message || '二维码没存上，请再试一次。' })
+  } else {
+    emit('panel', res.data.panel)
+    if (res.data.messages) messages.value = res.data.messages
+  }
+  await scrollDown()
+}
+
+function notQr() {
+  pendingQr.value = null
+  dropNote.value = '需求对话里的图片只用来收微信二维码，别的图片请用文字跟 AI 说'
+}
+
+function onPicked(list: FileList | null) {
+  const picked = Array.from(list || [])
+  const image = picked.find(isQrImage)
+  if (image) takeImage(image)
+  const docs = picked.filter((file) => !isQrImage(file))
+  if (docs.length) readPicked(docs)
+}
+
+function onPaste(event: ClipboardEvent) {
+  if (props.phase !== 'need') return
+  const item = Array.from(event.clipboardData?.items || []).find((row) => row.kind === 'file' && row.type.startsWith('image/'))
+  const file = item?.getAsFile()
+  if (!file) return
+  event.preventDefault()
+  takeImage(file)
+}
+
 function fileAllowed(name: string): boolean {
   const ext = name.split('.').pop()?.toLowerCase() || ''
   return ext === 'md' || ext === 'markdown' || ext === 'txt' || ext === 'docx' || ext === 'pdf'
@@ -430,13 +510,16 @@ function onDrop(event: DragEvent) {
   draggingFile.value = false
   if (props.phase !== 'need' || sending.value) return
   event.preventDefault()
-  const dropped = Array.from(event.dataTransfer?.files || [])
+  const all = Array.from(event.dataTransfer?.files || [])
+  const image = all.find(isQrImage)
+  if (image) takeImage(image)
+  const dropped = all.filter((file) => !isQrImage(file))
   const ok = dropped.filter((file) => fileAllowed(file.name))
   if (ok.length) readPicked(ok)
   if (dropped.some((file) => !fileAllowed(file.name))) {
     dropNote.value = dropped.some((file) => file.name.toLowerCase().endsWith('.doc') && !file.name.toLowerCase().endsWith('.docx'))
       ? '旧版 Word 请另存为 .docx 再拖进来'
-      : '只接收 Markdown、Word（.docx）和 PDF'
+      : '只接收 Markdown、Word（.docx）、PDF 和微信二维码图片'
   } else {
     dropNote.value = ''
   }
@@ -446,11 +529,21 @@ function removePending(index: number) {
   pendingFiles.value = pendingFiles.value.filter((_, i) => i !== index)
 }
 
+function fitComposer() {
+  const el = composer.value
+  if (!el) return
+  el.style.height = 'auto'
+  el.style.height = `${Math.min(el.scrollHeight, 140)}px`
+}
+
+watch(draft, () => nextTick(fitComposer))
+
 async function send() {
   const text = draft.value.trim()
   const files = pendingFiles.value
-  if ((!text && !files.length) || sending.value) return
-  if (props.phase === 'dev' || props.phase === 'deploy') {
+  if (pendingQr.value && QR_WORD.test(text) && props.phase === 'need') await saveQr(pendingQr.value.data)
+  if ((!text && !files.length) || sending.value || props.booting) return
+  if (props.phase === 'deploy') {
     messages.value.push({ role: 'user', text })
     draft.value = ''
     messages.value.push({ role: 'ai', text: '这一阶段还没接模型。' })
@@ -532,7 +625,7 @@ defineExpose({ prefillDraft })
     <div ref="scroller" class="chat chat-scroll thin-scroll">
       <div v-if="phase === 'proto' && work" class="work-cards">
         <article class="work-card">
-          <h3>原型 <span>{{ pageHeadline }}</span></h3>
+          <h3>原型 <LiveStatusText v-if="pageBusy" :text="pageHeadline" /><span v-else>{{ pageHeadline }}</span></h3>
           <ol>
             <li v-for="page in work.pages" :key="page.name">
               <i :class="page.state" />
@@ -541,7 +634,7 @@ defineExpose({ prefillDraft })
           </ol>
         </article>
         <article class="work-card">
-          <h3>配图 <span>{{ imageHeadline }}</span></h3>
+          <h3>配图 <LiveStatusText v-if="imageBusy" :text="imageHeadline" /><span v-else>{{ imageHeadline }}</span></h3>
           <ol>
             <li v-for="image in work.images" :key="image.page">
               <i :class="image.state === 'done' ? 'shown' : image.state === 'drawing' ? 'writing' : 'wait'" />
@@ -550,10 +643,10 @@ defineExpose({ prefillDraft })
           </ol>
         </article>
       </div>
-      <div v-else-if="!messages.length && phase === 'proto' && designing" class="empty handoff">
-        <ProtoDesigningAnim compact />
+      <div v-else-if="!messages.length && ((phase === 'proto' && designing) || (phase === 'dev' && booting))" class="empty handoff">
+        <ProtoDesigningAnim compact :caption="handoffCaption" />
       </div>
-      <p v-else-if="!messages.length && phase !== 'proto'" class="empty">从这里开始说你要做的网站。行业、栏目、颜色都可以直接说。Markdown、Word、PDF 也可以拖进来。</p>
+      <p v-else-if="!messages.length && phase === 'need'" class="empty">从这里开始说你要做的网站。行业、栏目、颜色都可以直接说。Markdown、Word、PDF 也可以拖进来。</p>
       <div v-if="draggingFile" class="drop-mask">松开即可附上</div>
       <div v-for="(m, i) in messages" :key="i" class="msg" :class="m.role">
         <div class="m-av" :class="{ 'm-av-logo': m.role === 'ai', 'm-av-user': m.role === 'user' }">
@@ -618,13 +711,13 @@ defineExpose({ prefillDraft })
           </div>
         </div>
       </div>
-      <div v-if="sending" class="msg ai">
+      <div v-if="sending || (booting && messages.length)" class="msg ai">
         <div class="m-av m-av-logo">
           <img v-if="roleAvatar" class="role-av" :src="roleAvatar" alt="" />
           <BrandMark v-else :size="22" />
         </div>
         <div class="m-body">
-          <p class="wait">{{ phase === 'proto' ? '原型师正在回' : '正在想，出样图时要多等一会儿' }}<span class="dots"><i /><i /><i /></span></p>
+          <p class="wait">{{ waitText }}<span class="dots"><i /><i /><i /></span></p>
         </div>
       </div>
     </div>
@@ -633,33 +726,42 @@ defineExpose({ prefillDraft })
         ref="fileInput"
         class="file-pick"
         type="file"
-        accept=".md,.markdown,.txt,.docx,.pdf,text/markdown,text/plain,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        accept=".md,.markdown,.txt,.docx,.pdf,.png,.jpg,.jpeg,image/png,image/jpeg,text/markdown,text/plain,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         multiple
-        @change="readPicked(($event.target as HTMLInputElement).files); ($event.target as HTMLInputElement).value = ''"
+        @change="onPicked(($event.target as HTMLInputElement).files); ($event.target as HTMLInputElement).value = ''"
       />
       <p v-if="dropNote" class="drop-note">{{ dropNote }}</p>
+      <div v-if="pendingQr" class="qr-ask">
+        <img :src="pendingQr.data" alt="" />
+        <span>这是微信二维码吗？</span>
+        <button type="button" class="qr-yes" @click="saveQr(pendingQr.data)">是，存为微信二维码</button>
+        <button type="button" class="qr-no" @click="notQr">不是</button>
+      </div>
       <div v-if="pendingFiles.length" class="pending-files">
         <button v-for="(file, fi) in pendingFiles" :key="file.name + fi" type="button" class="file-chip" @click="removePending(fi)">
           {{ file.name }}
         </button>
       </div>
       <div class="chat-row">
-        <button v-if="phase === 'need'" type="button" class="file-btn" :disabled="sending" title="附上 Markdown、Word 或 PDF" aria-label="附上文件" @click="pickFiles">
+        <DevModeBar v-if="phase === 'dev' && devMode" :mode="devMode" @pick="emit('devMode', $event)" />
+        <button v-if="phase === 'need'" type="button" class="file-btn" :disabled="sending" title="附上 Markdown、Word、PDF 或微信二维码图片" aria-label="附上文件" @click="pickFiles">
           <svg viewBox="0 0 16 16" aria-hidden="true">
             <path d="M4.2 1.8h5.1L12.2 4.7v9.5H4.2V1.8z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
             <path d="M9.2 1.9v2.9h2.9" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
             <path d="M6.1 8.2h4.2M6.1 10.6h4.2" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
           </svg>
         </button>
-        <input
+        <textarea
           ref="composer"
           v-model="draft"
-          class="input"
+          class="input composer"
+          rows="1"
           placeholder="和 AI 说你的想法…"
-          :disabled="sending"
-          @keydown.enter.prevent="send"
+          :disabled="sending || booting"
+          @keydown.enter.exact.prevent="send"
+          @paste="onPaste"
         />
-        <button type="button" class="btn btn-primary send" :disabled="sending" @click="send">{{ sending ? '发送中' : '发送' }}</button>
+        <button type="button" class="btn btn-primary send" :disabled="sending || booting" @click="send">{{ sending || booting ? '发送中' : '发送' }}</button>
       </div>
     </div>
     <SaveDraftDialog
@@ -682,6 +784,12 @@ defineExpose({ prefillDraft })
   position:absolute;inset:40px 0 0;z-index:3;display:flex;align-items:center;justify-content:center;
   background:rgba(23,71,255,.08);color:#1747FF;font-size:14px;font-weight:700;pointer-events:none;
 }
+.qr-ask{display:flex;align-items:center;gap:8px;padding:6px 8px;border:1px solid #DBE3FF;border-radius:8px;background:#F5F7FF;font-size:12px;}
+.qr-ask img{width:36px;height:36px;object-fit:contain;border-radius:4px;background:#fff;}
+.qr-ask span{flex:1;}
+.qr-ask button{border:0;border-radius:6px;padding:4px 8px;font-size:12px;cursor:pointer;}
+.qr-yes{background:#1747FF;color:#fff;}
+.qr-no{background:#fff;color:#475569;}
 .drop-note{margin:0;font-size:12px;line-height:1.4;color:#B45309;}
 .chat-head{
   height:40px;display:flex;align-items:center;justify-content:space-between;gap:8px;
@@ -718,6 +826,7 @@ defineExpose({ prefillDraft })
 .work-card{background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px;}
 .work-card h3{margin:0 0 8px;font-size:13px;display:flex;justify-content:space-between;gap:8px;}
 .work-card h3 span{font-weight:500;color:var(--primary,#1747FF);}
+.work-card h3 :deep(.live-line){font-weight:500;color:var(--primary,#1747FF);}
 .work-card ol{margin:0;padding:0;list-style:none;display:grid;gap:6px;}
 .work-card li{display:flex;gap:8px;align-items:flex-start;font-size:13px;line-height:1.45;}
 .work-card i{width:8px;height:8px;border-radius:50%;margin-top:5px;flex:none;background:#c5ceda;}
@@ -726,9 +835,13 @@ defineExpose({ prefillDraft })
 .chat-input{
   padding:12px 14px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:8px;background:#FCFCFD;
 }
-.chat-row{display:flex;gap:8px;}
+.chat-row{display:flex;gap:8px;align-items:flex-end;}
 .chat-input .input{flex:1;min-width:0;}
-.send{flex:0 0 auto;padding:8px 16px;}
+.composer{
+  display:block;resize:none;overflow:auto;line-height:1.45;
+  min-height:36px;max-height:140px;white-space:pre-wrap;word-break:break-word;
+}
+.send{flex:0 0 auto;padding:8px 16px;height:36px;}
 .file-pick{display:none;}
 .file-btn{
   flex:0 0 auto;width:36px;height:36px;padding:0;border:1px solid var(--line);border-radius:8px;background:#fff;

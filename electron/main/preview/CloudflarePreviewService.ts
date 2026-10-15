@@ -1,12 +1,14 @@
 import { createHash } from 'crypto'
 import fs from 'fs'
-import path from 'path'
-import { app, safeStorage } from 'electron'
+import { safeStorage } from 'electron'
+import { accountDir, accountFile } from '../auth/userScope'
+import { readVaultText, writeVaultText } from '../auth/VaultService'
 import { readPrototypePages } from '../agent/buildSession'
 import { graftSiteHeader, siteHeaderHtml } from '../build/protoChrome'
-import { navFileByName } from '../../../src/utils/protoNav'
+import { englishPageFile, navFileByName } from '../../../src/utils/protoNav'
 
 const API_BASE = 'https://api.cloudflare.com/client/v4'
+const MAX_ASSET_BYTES = 25 * 1024 * 1024
 const REQUEST_TIMEOUT_MS = 60_000
 const DEFAULT_PROJECT = 'jz-preview-test'
 const PRODUCTION_BRANCH = 'main'
@@ -51,7 +53,7 @@ type CloudflareDeploymentDetail = {
 }
 
 function storePath(): string {
-  return path.join(app.getPath('userData'), 'cloudflare-preview.json')
+  return accountFile('cloudflare-preview.json')
 }
 
 function emptyConfig(): StoredConfig {
@@ -66,7 +68,9 @@ function emptyConfig(): StoredConfig {
 
 function load(): StoredConfig {
   try {
-    const raw = JSON.parse(fs.readFileSync(storePath(), 'utf-8')) as Partial<StoredConfig>
+    const text = readVaultText(storePath())
+    if (!text) return emptyConfig()
+    const raw = JSON.parse(text) as Partial<StoredConfig>
     return {
       accountId: String(raw.accountId || '').trim(),
       projectName: String(raw.projectName || DEFAULT_PROJECT).trim(),
@@ -80,8 +84,8 @@ function load(): StoredConfig {
 }
 
 function save(config: StoredConfig): void {
-  fs.mkdirSync(app.getPath('userData'), { recursive: true })
-  fs.writeFileSync(storePath(), JSON.stringify(config, null, 2), 'utf-8')
+  accountDir()
+  writeVaultText(storePath(), JSON.stringify(config, null, 2))
 }
 
 function encryptToken(token: string): string {
@@ -254,18 +258,19 @@ function collectPublishFiles(fallbackHtml: string): { path: string; html: string
   const header = pages.map((page) => siteHeaderHtml(page.html)).find(Boolean) || ''
   const files: { path: string; html: string }[] = []
   for (const page of pages) {
-    const route = routes.get(page.name) || (page.name === '首页' ? '/index.html' : '')
+    const own = englishPageFile(page.file || '', page.name)
+    const route = own ? `/${own}` : routes.get(page.name) || (page.name === '首页' ? '/index.html' : '')
     if (!route) continue
     const document = normalizePublishDocument(graftSiteHeader(page.html, header, page.name))
-    if (Buffer.byteLength(document, 'utf-8') > 2 * 1024 * 1024) {
-      throw new Error(`「${page.name}」超过 2MB，暂时无法发布`)
+    if (Buffer.byteLength(document, 'utf-8') > MAX_ASSET_BYTES) {
+      throw new Error(`「${page.name}」超过 25MB（Cloudflare Pages 单个文件上限），无法发布`)
     }
     files.push({ path: route, html: document })
   }
   if (!files.some((file) => file.path === '/index.html')) {
     const document = normalizePublishDocument(fallbackHtml)
-    if (Buffer.byteLength(document, 'utf-8') > 2 * 1024 * 1024) {
-      throw new Error('原型页面超过 2MB，暂时无法发布')
+    if (Buffer.byteLength(document, 'utf-8') > MAX_ASSET_BYTES) {
+      throw new Error('原型页面超过 25MB（Cloudflare Pages 单个文件上限），无法发布')
     }
     files.unshift({ path: '/index.html', html: document })
   }

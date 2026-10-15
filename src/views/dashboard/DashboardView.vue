@@ -1,14 +1,17 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { createSite, getSiteQuota } from '@/api/sites'
+import { getDashboard } from '@/api/dashboard'
 import type { SiteQuota } from '../../../electron/preload/api'
 import SiteQuotaChip from '@/components/sites/SiteQuotaChip.vue'
+import ExpireCountdown from '@/components/dashboard/ExpireCountdown.vue'
 import { useSessionStore } from '@/stores/session'
 import DashboardLineChart, { type LineSeries } from '@/components/dashboard/DashboardLineChart.vue'
 import {
-  DASHBOARD_STATS,
+  emptyDashboard,
   formatToken,
+  type DashboardStats,
   type TokenUsage
 } from '@/views/dashboard/dashboard-stats'
 import { dashboardGreet, dashboardMotivation } from '@/views/dashboard/dashboard-greeting'
@@ -20,12 +23,19 @@ function usagePercent(used: number, total: number): number {
 
 const router = useRouter()
 const session = useSessionStore()
-const quota = ref<SiteQuota>({ used: 0, limit: 5, reached: false, plan: '专业版' })
+const quota = ref<SiteQuota>({ used: 0, limit: 0, reached: false, plan: '未开通' })
 const createHint = ref('')
+const stats = ref<DashboardStats>(emptyDashboard())
 
-onMounted(async () => {
-  quota.value = await getSiteQuota()
-})
+async function loadDash() {
+  const [snap, nextQuota] = await Promise.all([getDashboard(), getSiteQuota()])
+  stats.value = snap
+  quota.value = nextQuota
+}
+
+watch(() => session.user?.phone || '', () => {
+  void loadDash()
+}, { immediate: true })
 
 async function startBuild() {
   if (quota.value.reached) {
@@ -40,32 +50,33 @@ async function startBuild() {
     quota.value = await getSiteQuota()
   }
 }
-const stats = DASHBOARD_STATS
-const t = stats.trends
+const trends = computed(() => stats.value.trends)
 
 const TOKEN_COLORS: Record<TokenUsage['id'], string> = {
   need: '#8B5CF6',
+  design: '#0EA5E9',
   dev: '#2E6BE6',
   image: '#D97706'
 }
 
 /** 主图只展示合计，分模型明细见下方卡片 + sparkline */
-const tokenTrendSeries = [
-  { id: 'total', label: '日消耗合计', color: '#2E6BE6', values: t.tokenTotal }
-]
-const siteTrendSeries = [
-  { id: 'online', label: '线上', color: '#16A34A', values: t.sitesOnline },
-  { id: 'local', label: '本地', color: '#2E6BE6', values: t.sitesLocal }
-]
-const opsTrendSeries = [
-  { id: 'servers', label: '服务器在线', color: '#16A34A', values: t.serversOnline },
-  { id: 'tasks', label: 'AI 任务', color: '#6366F1', values: t.aiTasks }
-]
+const tokenTrendSeries = computed(() => [
+  { id: 'total', label: '日消耗合计', color: '#2E6BE6', values: trends.value.tokenTotal }
+])
+const siteTrendSeries = computed(() => [
+  { id: 'online', label: '线上', color: '#16A34A', values: trends.value.sitesOnline },
+  { id: 'local', label: '本地', color: '#2E6BE6', values: trends.value.sitesLocal }
+])
+const opsTrendSeries = computed(() => [
+  { id: 'servers', label: '服务器在线', color: '#16A34A', values: trends.value.serversOnline },
+  { id: 'tasks', label: 'AI 任务', color: '#6366F1', values: trends.value.aiTasks }
+])
 
 function tokenTrendValues(id: TokenUsage['id']) {
-  if (id === 'need') return t.tokenNeed
-  if (id === 'dev') return t.tokenDev
-  return t.tokenImage
+  if (id === 'need') return trends.value.tokenNeed
+  if (id === 'design') return trends.value.tokenDesign
+  if (id === 'dev') return trends.value.tokenDev
+  return trends.value.tokenImage
 }
 
 function formatTrendValue(value: number, series: LineSeries) {
@@ -80,39 +91,59 @@ const userName = computed(() => session.user?.name || '小白')
 const greet = computed(() => dashboardGreet())
 const motivation = computed(() => dashboardMotivation())
 
+const planBadge = computed(() => {
+  const plan = stats.value.account.plan.trim()
+  if (plan === '体验') return { text: '体验中', cls: 'b-info' }
+  if (plan === '体验已结束') return { text: '已结束', cls: 'b-gray' }
+  if (!plan || plan === '未开通') return { text: '未开通', cls: 'b-gray' }
+  return { text: '生效中', cls: 'b-info' }
+})
+
 const envClass = computed(() => {
-  if (stats.localEnv.status === 'ready') return 'ok'
-  if (stats.localEnv.status === 'partial') return 'warn'
+  if (stats.value.localEnv.status === 'ready') return 'ok'
+  if (stats.value.localEnv.status === 'partial') return 'warn'
   return 'bad'
 })
 
+const serverSub = computed(() => {
+  const row = stats.value.servers
+  if (row.regions > 0) return `${row.offline} 台离线 · ${row.regions} 区`
+  return `${row.offline} 台离线`
+})
+
 const kpis = computed(() => [
-  { k: '线上站点', v: String(stats.sites.online), sub: stats.sites.onlineDelta, tag: '已发布', tagCls: 'ok' },
+  { k: '线上站点', v: String(stats.value.sites.online), sub: stats.value.sites.onlineDelta, tag: '已发布', tagCls: 'ok' },
   {
     k: '我的站点',
     v: String(quota.value.used),
-    suffix: quota.value.limit === null ? '' : `/${quota.value.limit}`,
-    sub: quota.value.reached
-      ? '已达套餐上限'
-      : quota.value.limit === null
-        ? '套餐不限站点'
-        : `还可再建 ${quota.value.limit - quota.value.used} 个`,
+    suffix: quota.value.plan === '未开通' ? '/—' : quota.value.limit === null ? '' : `/${quota.value.limit}`,
+    sub: quota.value.plan === '体验已结束'
+      ? '体验时间已结束'
+      : quota.value.plan === '体验'
+        ? '体验期内可用'
+        : quota.value.plan === '未开通'
+          ? '还没有套餐'
+          : quota.value.reached
+        ? '已达套餐上限'
+        : quota.value.limit === null
+          ? '套餐不限站点'
+          : `还可再建 ${quota.value.limit - quota.value.used} 个`,
     tag: quota.value.reached ? '已满' : '配额',
     tagCls: quota.value.reached ? 'warn' : 'brand',
     to: '/sites'
   },
   {
     k: '服务器',
-    v: `${stats.servers.online}`,
-    sub: `${stats.servers.offline} 台离线 · ${stats.servers.regions} 区`,
+    v: `${stats.value.servers.online}`,
+    sub: serverSub.value,
     tag: '宝塔 MCP',
     tagCls: 'muted',
-    suffix: `/${stats.servers.total}`
+    suffix: `/${stats.value.servers.total}`
   },
   {
     k: '本月模型消耗',
-    v: formatToken(stats.tokenMonthTotal),
-    sub: `今日 ${stats.aiTasksToday} 次任务`,
+    v: formatToken(stats.value.tokenMonthTotal),
+    sub: `今日 ${stats.value.aiTasksToday} 次任务`,
     tag: '合计token',
     tagCls: 'muted'
   }
@@ -135,19 +166,19 @@ const kpis = computed(() => [
           <span class="lbl">账号套餐</span>
           <div class="acc-row">
             <strong>{{ stats.account.plan }}</strong>
-            <span class="badge b-info">生效中</span>
+            <span class="badge" :class="planBadge.cls">{{ planBadge.text }}</span>
           </div>
         </div>
-        <div class="acc-item">
-          <span class="lbl">到期时间</span>
-          <strong>{{ stats.account.expireAt }}</strong>
+        <div class="acc-item acc-expire">
+          <ExpireCountdown :expire="stats.account.expireAt" @ended="loadDash" />
         </div>
         <div class="acc-item">
           <span class="lbl">本月上线额度</span>
-          <strong>
+          <strong v-if="stats.account.deployQuota.total > 0">
             {{ stats.account.deployQuota.total - stats.account.deployQuota.used }}
             <em>/ {{ stats.account.deployQuota.total }}</em>
           </strong>
+          <strong v-else>暂无</strong>
         </div>
         <button type="button" class="btn btn-default btn-sm" @click="router.push('/plans')">续费 / 升级</button>
       </div>
@@ -160,7 +191,7 @@ const kpis = computed(() => [
           :disabled="quota.reached"
           @click="startBuild"
         >
-          {{ quota.reached ? '已达上限' : '+ 开始 AI 建站' }}
+          {{ quota.plan === '体验已结束' ? '体验已结束' : quota.reached ? '已达上限' : '+ 开始 AI 建站' }}
         </button>
         <p v-if="createHint" class="create-hint">
           {{ createHint }}
@@ -209,7 +240,7 @@ const kpis = computed(() => [
         <div class="chart-box">
           <span class="chart-label">模型消耗（日）</span>
           <DashboardLineChart
-            :labels="t.labels"
+            :labels="trends.labels"
             :series="tokenTrendSeries"
             :height="148"
             :fill="true"
@@ -219,7 +250,7 @@ const kpis = computed(() => [
         <div class="chart-box">
           <span class="chart-label">站点数量</span>
           <DashboardLineChart
-            :labels="t.labels"
+            :labels="trends.labels"
             :series="siteTrendSeries"
             :height="148"
             curve="step"
@@ -229,7 +260,7 @@ const kpis = computed(() => [
         <div class="chart-box">
           <span class="chart-label">服务器 & AI 任务</span>
           <DashboardLineChart
-            :labels="t.labels"
+            :labels="trends.labels"
             :series="opsTrendSeries"
             :height="148"
             dual-axis
@@ -246,6 +277,7 @@ const kpis = computed(() => [
             <div>
               <strong>{{ row.label }}</strong>
               <em>{{ row.model }}</em>
+              <em v-if="row.detail" class="usage-detail">{{ row.detail }}</em>
             </div>
             <span class="usage-val">
               本月 {{ row.unit === '张' ? row.used : formatToken(row.used) }} {{ row.unit }}
@@ -256,7 +288,7 @@ const kpis = computed(() => [
               {{ row.keyConfigured ? 'Key 已配置' : '未配置 Key' }}
             </span>
             <DashboardLineChart
-              :labels="t.labels"
+              :labels="trends.labels"
               :series="[{ id: row.id, label: row.label, color: TOKEN_COLORS[row.id], values: tokenTrendValues(row.id) }]"
               :height="28"
               compact
@@ -305,9 +337,11 @@ const kpis = computed(() => [
           <div class="num local"><b>{{ stats.sites.local }}</b><span>本地</span></div>
         </div>
         <ul class="site-list">
-          <li><span>柏态云官网</span><span class="badge b-ok">线上</span></li>
-          <li><span>cesee 验收站</span><span class="badge b-info">开发 60%</span></li>
-          <li><span>餐厅品牌站</span><span class="badge b-gray">需求 20%</span></li>
+          <li v-if="!stats.siteRows.length" class="empty">还没有站点</li>
+          <li v-for="row in stats.siteRows" :key="row.id">
+            <span>{{ row.name }}</span>
+            <span class="badge" :class="row.badgeCls">{{ row.badge }}</span>
+          </li>
         </ul>
       </section>
     </div>
@@ -352,8 +386,9 @@ const kpis = computed(() => [
   padding:12px 16px;margin-bottom:12px;
 }
 .account-meta{
-  display:flex;align-items:center;flex-wrap:wrap;gap:14px 28px;flex:1;min-width:0;
+  display:flex;align-items:flex-end;flex-wrap:wrap;gap:14px 28px;flex:1;min-width:0;
 }
+.account-meta > .btn{align-self:flex-end;margin-bottom:1px;}
 .account-create-wrap{
   margin-left:auto;display:flex;flex-direction:column;align-items:flex-end;gap:6px;flex:0 0 auto;
 }
@@ -367,10 +402,11 @@ const kpis = computed(() => [
   margin-left:6px;border:none;background:transparent;color:var(--brand-deep);
   font:inherit;font-weight:600;cursor:pointer;padding:0;
 }
-.acc-item .lbl{display:block;font-size:11px;color:var(--muted);margin-bottom:2px;}
-.acc-item strong{font-size:15px;font-weight:700;}
+.acc-item{display:flex;flex-direction:column;justify-content:flex-end;min-height:40px;}
+.acc-item .lbl{display:block;font-size:11px;color:var(--muted);margin-bottom:2px;line-height:1.2;}
+.acc-item strong{font-size:15px;font-weight:700;line-height:22px;}
 .acc-item em{font-style:normal;font-size:12px;color:var(--muted);font-weight:500;}
-.acc-row{display:flex;align-items:center;gap:8px;}
+.acc-row{display:flex;align-items:center;gap:8px;height:22px;}
 
 .banner{margin-bottom:12px;}
 
@@ -399,11 +435,12 @@ const kpis = computed(() => [
 }
 .chart-label{display:block;font-size:11px;font-weight:700;color:var(--sub);margin-bottom:6px;}
 
-.token-usage{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;}
+.token-usage{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;}
 .usage-item{padding:10px 12px;border-radius:10px;background:#FAFBFD;border:1px solid var(--line2);}
 .usage-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;margin-bottom:8px;}
 .usage-head strong{display:block;font-size:12px;font-weight:700;}
 .usage-head em{font-style:normal;font-size:10px;color:var(--muted);}
+.usage-head em.usage-detail{display:block;margin-top:2px;}
 .usage-val{font-size:12px;font-weight:700;white-space:nowrap;color:var(--text);}
 .usage-foot{
   display:flex;align-items:center;justify-content:space-between;gap:8px;
@@ -450,6 +487,7 @@ const kpis = computed(() => [
   display:flex;align-items:center;justify-content:space-between;gap:8px;
   font-size:12px;padding:8px 10px;border-radius:8px;background:#FAFBFD;border:1px solid var(--line2);
 }
+.site-list li.empty{justify-content:center;color:var(--muted);}
 
 @media (max-width:1200px){
   .kpi-row,.chart-row,.token-usage{grid-template-columns:repeat(2,minmax(0,1fr));}

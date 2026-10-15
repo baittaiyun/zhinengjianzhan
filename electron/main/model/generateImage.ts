@@ -1,4 +1,5 @@
 import { imageGenNote } from './imageGenLog'
+import { noteImage } from '../dashboard/usageLedger'
 import { readImageCredential } from './ModelConfigService'
 
 const IMAGE_TIMEOUT_MS = 120_000
@@ -103,6 +104,7 @@ export async function generateChatImage(prompt: string, label = '一张'): Promi
     imageGenNote(`[生图] ${label} 失败 出图结果既没有文件也没有地址，已等 ${waitedSec(started)} 秒`)
     throw new Error('出图结果既没有文件也没有地址')
   }
+  noteImage()
   imageGenNote(`[生图] ${label} 成功 ${bytes.length} 字节，用时 ${waitedSec(started)} 秒`)
   return { bytes }
 }

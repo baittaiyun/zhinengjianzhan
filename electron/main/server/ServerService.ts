@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto'
-import fs from 'fs'
-import path from 'path'
-import { app, safeStorage } from 'electron'
+import { safeStorage } from 'electron'
+import { accountDir, accountFile } from '../auth/userScope'
+import { readVaultText, writeVaultText } from '../auth/VaultService'
 import { pickReachableHost, resolvePrompt } from './import-prompt'
 
 export type ServerStatus = 'ok' | 'offline'
@@ -33,12 +33,14 @@ type StoredServer = {
 type ServerFile = { servers: StoredServer[] }
 
 function storePath(): string {
-  return path.join(app.getPath('userData'), 'servers.json')
+  return accountFile('servers.json')
 }
 
 function load(): ServerFile {
   try {
-    const raw = JSON.parse(fs.readFileSync(storePath(), 'utf-8')) as Partial<ServerFile>
+    const text = readVaultText(storePath())
+    if (!text) return { servers: [] }
+    const raw = JSON.parse(text) as Partial<ServerFile>
     return { servers: Array.isArray(raw.servers) ? raw.servers : [] }
   } catch {
     return { servers: [] }
@@ -46,8 +48,8 @@ function load(): ServerFile {
 }
 
 function save(file: ServerFile): void {
-  fs.mkdirSync(app.getPath('userData'), { recursive: true })
-  fs.writeFileSync(storePath(), JSON.stringify(file, null, 2), 'utf-8')
+  accountDir()
+  writeVaultText(storePath(), JSON.stringify(file, null, 2))
 }
 
 function encryptToken(token: string): string {
@@ -188,4 +190,11 @@ export async function saveServer(input: {
     server: toPublic(row),
     message: pingName ? `已用${via}地址连接 ${pingName}` : probeError || '已保存，连接未成功'
   }
+}
+
+/** 上线用：取出 MCP 地址和 Token，只在主进程内使用 */
+export function serverConn(id: string): { mcpUrl: string; token: string; ca?: string } {
+  const row = load().servers.find((item) => item.id === id)
+  if (!row) throw new Error('服务器不存在')
+  return { mcpUrl: row.mcpUrl, token: decryptToken(row.tokenEnc), ca: row.tlsCert || undefined }
 }

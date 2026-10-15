@@ -50,6 +50,14 @@ const seoChecks = ref(defaultSeoChecks())
 const geoChecks = ref(defaultGeoChecks())
 const slogan = ref('')
 const notes = ref('')
+const must = ref<string[]>([])
+const mustNot = ref<string[]>([])
+function dropMust(i: number) {
+  must.value = must.value.filter((_, j) => j !== i)
+}
+function dropMustNot(i: number) {
+  mustNot.value = mustNot.value.filter((_, j) => j !== i)
+}
 const protoChanges = ref('')
 const devChanges = ref('')
 const confirmedSpec = ref<NeedPanelState['confirmedSpec']>(null)
@@ -58,6 +66,12 @@ const protoSpec = ref<NeedPanelState['protoSpec']>(null)
 const devSpec = ref<NeedPanelState['devSpec']>(null)
 const audience = ref<'' | 'b' | 'c' | 'both'>('')
 const reference = ref('')
+const wechat = ref('')
+const wechatQr = ref('')
+const wechatMode = ref<NeedPanelState['wechatMode']>('')
+const qrSrc = ref('')
+const qrInput = ref<HTMLInputElement | null>(null)
+const qrNote = ref('')
 const toneColors = ref<{ label: string; color: string }[]>([])
 const hint = ref('')
 
@@ -176,6 +190,8 @@ function snapshot(): NeedPanelState {
     styleId: styleId.value,
     slogan: slogan.value,
     notes: notes.value,
+    must: [...must.value],
+    mustNot: [...mustNot.value],
     protoChanges: protoChanges.value,
     devChanges: devChanges.value,
     confirmedSpec: confirmedSpec.value,
@@ -186,7 +202,10 @@ function snapshot(): NeedPanelState {
     reference: reference.value,
     columns: treeTo(columns.value),
     colors: toneColors.value,
-    pages: pages.value
+    pages: pages.value,
+    wechat: wechat.value,
+    wechatQr: wechatQr.value,
+    wechatMode: wechatMode.value
   }
 }
 
@@ -199,6 +218,8 @@ function applyState(state: NeedPanelState) {
   styleId.value = state.styleId || ''
   slogan.value = state.slogan || ''
   notes.value = state.notes || ''
+  must.value = [...(state.must || [])]
+  mustNot.value = [...(state.mustNot || [])]
   protoChanges.value = state.protoChanges || ''
   devChanges.value = state.devChanges || ''
   confirmedSpec.value = state.confirmedSpec || null
@@ -209,6 +230,11 @@ function applyState(state: NeedPanelState) {
   reference.value = state.reference || ''
   toneColors.value = state.colors || []
   pages.value = state.pages || []
+  wechat.value = state.wechat || ''
+  const prevQr = wechatQr.value
+  wechatQr.value = state.wechatQr || ''
+  if (wechatQr.value !== prevQr) void refreshQrSrc()
+  wechatMode.value = state.wechatMode || ''
   if (state.columns?.length) columns.value = treeFrom(state.columns)
   else columns.value = [{ id: 'home', name: '首页', children: [], flat: true }]
   panelReady = true
@@ -217,6 +243,56 @@ function applyState(state: NeedPanelState) {
 async function persistPanel() {
   if (!panelReady) return
   await window.electronAPI.build.savePanel(snapshot())
+}
+
+function pickQr() {
+  qrNote.value = ''
+  qrInput.value?.click()
+}
+
+function useQr() {
+  if (wechatQr.value && qrSrc.value) wechatMode.value = 'client'
+  else pickQr()
+}
+
+async function refreshQrSrc() {
+  const qr = await window.electronAPI.build.wechatQr()
+  qrSrc.value = qr.ok ? qr.data : ''
+}
+
+function readQrFile(file: File) {
+  qrNote.value = ''
+  if (!/^image\/(png|jpeg)$/.test(file.type)) {
+    qrNote.value = '二维码只收 png 或 jpg 图片'
+    return
+  }
+  const reader = new FileReader()
+  reader.onload = async () => {
+    const res = await window.electronAPI.build.saveWechatQr(String(reader.result || ''))
+    if (!res.ok) {
+      qrNote.value = res.message
+      return
+    }
+    wechatQr.value = res.data.panel.wechatQr
+    wechatMode.value = 'client'
+    qrSrc.value = res.data.src
+  }
+  reader.readAsDataURL(file)
+}
+
+function onQrFile(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (file) readQrFile(file)
+}
+
+function pasteQr(event: ClipboardEvent) {
+  const item = Array.from(event.clipboardData?.items || []).find((row) => row.kind === 'file' && row.type.startsWith('image/'))
+  const file = item?.getAsFile()
+  if (!file) return
+  event.preventDefault()
+  readQrFile(file)
 }
 
 async function pickTone(swatch: { label: string; color: string }, event: Event) {
@@ -260,9 +336,11 @@ onMounted(async () => {
   applyState(panelRes.data)
   if (envRes.ok) applyDetectedEnv(envRes.data.items, envRes.data.selectedId)
   envDetecting.value = false
+  const qr = await window.electronAPI.build.wechatQr()
+  if (qr.ok) qrSrc.value = qr.data
 })
 
-watch([brand, industry, styleId, slogan, notes, protoChanges, devChanges, confirmedSpec, needBaseline, protoSpec, devSpec, audience, reference, columns, toneColors, pages], () => { void persistPanel() }, { deep: true })
+watch([brand, industry, styleId, slogan, notes, must, mustNot, protoChanges, devChanges, confirmedSpec, needBaseline, protoSpec, devSpec, audience, reference, columns, toneColors, pages, wechat, wechatQr, wechatMode], () => { void persistPanel() }, { deep: true })
 
 defineExpose({ applyState })
 
@@ -450,8 +528,38 @@ const specTail = computed(() => {
             <input v-model="slogan" class="input" placeholder="例如：让企业上云更简单" />
           </div>
           <div class="fld">
-            <label>要与不要</label>
-            <textarea v-model="notes" class="input" rows="3" placeholder="整理后写：明确要什么、不要什么" />
+            <label>明确要的 <em class="wish-sub">原型必须画上</em></label>
+            <ul v-if="must.length" class="wish-list">
+              <li v-for="(item, i) in must" :key="'m' + i"><span>{{ item }}</span><button type="button" class="wish-del" title="删掉这一条" @click="dropMust(i)">×</button></li>
+            </ul>
+            <p v-else class="wish-empty">还没有，对话里说要什么会记到这里</p>
+          </div>
+          <div class="fld">
+            <label>明确不要的 <em class="wish-sub">原型哪一页都不许出现</em></label>
+            <ul v-if="mustNot.length" class="wish-list">
+              <li v-for="(item, i) in mustNot" :key="'n' + i"><span>{{ item }}</span><button type="button" class="wish-del" title="删掉这一条" @click="dropMustNot(i)">×</button></li>
+            </ul>
+            <p v-else class="wish-empty">还没有，对话里说不要什么会记到这里</p>
+          </div>
+          <div class="fld">
+            <label>其他备注</label>
+            <textarea v-model="notes" class="input" rows="3" placeholder="其他取舍" />
+          </div>
+          <div class="fld wx-fld" tabindex="0" @paste="pasteQr">
+            <label>微信客服</label>
+            <div class="seg seg-3">
+              <button type="button" :class="{ on: wechatMode === 'client' }" @click="useQr">上传二维码</button>
+              <button type="button" :class="{ on: wechatMode === 'placeholder' }" @click="wechatMode = 'placeholder'">没有，用占位</button>
+              <button type="button" :class="{ on: wechatMode === 'none' }" @click="wechatMode = 'none'">不要微信</button>
+            </div>
+            <div v-if="wechatMode === 'client' || wechatMode === 'placeholder'" class="wx-row">
+              <img v-if="wechatMode === 'client' && qrSrc" :src="qrSrc" class="wx-qr" alt="微信二维码" />
+              <button v-if="wechatMode === 'client' && qrSrc" type="button" class="wx-change" @click="pickQr">换一张</button>
+              <input v-model="wechat" class="input" placeholder="微信号（选填）" />
+            </div>
+            <p class="wx-tip">截图后点这一块，按 Ctrl+V 也能粘贴二维码</p>
+            <p v-if="qrNote" class="wx-note">{{ qrNote }}</p>
+            <input ref="qrInput" type="file" accept="image/png,image/jpeg" hidden @change="onQrFile" />
           </div>
           <div class="fld">
             <label>目标客户</label>
@@ -648,6 +756,19 @@ const specTail = computed(() => {
 .fld{margin-bottom:10px;}
 .fld:last-child{margin-bottom:0;}
 .fld label{display:block;font-size:11px;color:var(--muted);margin-bottom:5px;}
+.wx-row{display:flex;align-items:center;gap:8px;margin-top:8px;}
+.wx-qr{width:48px;height:48px;object-fit:contain;border:1px solid var(--line,#e5e7eb);border-radius:6px;flex:none;}
+.wx-change{flex:none;border:0;background:none;color:var(--brand);font-size:12px;cursor:pointer;padding:0;}
+.wx-fld{outline:none;border-radius:6px;}
+.wx-fld:focus-within{box-shadow:0 0 0 2px rgba(23,71,255,.18);}
+.wx-tip{margin:6px 0 0;font-size:11px;color:var(--muted);}
+.wx-note{margin:6px 0 0;font-size:12px;color:#dc2626;}
+.wish-list{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px;}
+.wish-list li{display:inline-flex;align-items:center;gap:2px;padding:3px 4px 3px 10px;border:1px solid var(--line,#e5e7eb);border-radius:999px;font-size:12px;}
+.wish-del{border:0;background:none;color:var(--muted);cursor:pointer;font-size:14px;line-height:1;padding:0 4px;}
+.wish-del:hover{color:#dc2626;}
+.wish-empty{margin:0;font-size:12px;color:var(--muted);}
+.wish-sub{font-style:normal;font-weight:400;font-size:11px;color:var(--muted);margin-left:4px;}
 .reference-disabled{cursor:not-allowed;background:#F4F5F7;color:var(--muted);}
 .band + .band{margin-top:10px;}
 .band-label{margin:0 0 6px;font-size:11px;color:var(--muted);}

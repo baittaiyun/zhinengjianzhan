@@ -8,7 +8,10 @@ const props = defineProps<{
 }>()
 
 const router = useRouter()
-const limitText = computed(() => (props.quota.limit === null ? '不限' : String(props.quota.limit)))
+const limitText = computed(() => {
+  if (props.quota.plan === '未开通') return '—'
+  return props.quota.limit === null ? '不限' : String(props.quota.limit)
+})
 
 function goSites() {
   void router.push('/sites')

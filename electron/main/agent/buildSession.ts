@@ -1,7 +1,13 @@
 import fs from 'fs'
 import path from 'path'
-import { app } from 'electron'
+import { accountDir, accountKey } from '../auth/userScope'
+import { readVaultBuffer, readVaultText, writeVaultBuffer, writeVaultText } from '../auth/VaultService'
 import { INDUSTRY_GROUPS } from '../../../src/components/build/industry-catalog'
+type DevPlanOwner = { kind: 'site' | 'page-text' | 'article'; target: string; field: string }
+type DevPlanEntry = { page: string; block: string; text: string; item?: number; owner: DevPlanOwner }
+export type DevPlan = { at: string; protoHash: string; entries: DevPlanEntry[]; degraded?: boolean }
+import { normalizePageLinks } from '../../../src/utils/protoNav'
+import { fillItems, formWishes } from '../../../src/utils/protoMarks'
 
 export type ChatSwatch = { label: string; color: string }
 export type ChatPalette = { id?: string; title: string; colors: ChatSwatch[] }
@@ -38,6 +44,8 @@ export type ConfirmedNeedSpec = {
   columns: PanelColumn[]
   colors: { label: string; color: string }[]
   pages: PanelPage[]
+  must?: string[]
+  mustNot?: string[]
 }
 
 export type NeedPanelState = {
@@ -57,20 +65,49 @@ export type NeedPanelState = {
   needBaseline: ConfirmedNeedSpec | null
   protoSpec: ConfirmedNeedSpec | null
   devSpec: ConfirmedNeedSpec | null
+  wechat: string
+  wechatQr: string
+  wechatMode: WechatMode
+  must: string[]
+  mustNot: string[]
 }
 
-export type BuildChatPhase = 'need' | 'proto'
-export type BuildPhase = 'need' | 'proto' | 'dev' | 'deploy'
+/** 微信客服：client 用户传了二维码，placeholder 用程序占位码，none 不要微信，'' 还没选 */
+export type WechatMode = '' | 'client' | 'placeholder' | 'none'
 
-export type PrototypePageRecord = { name: string; html: string }
+export type BuildChatPhase = 'need' | 'proto' | 'dev'
+export type BuildPhase = 'need' | 'proto' | 'dev' | 'deploy'
+export type DevMode = 'talk' | 'build' | 'bug'
+
+export type PrototypePageRecord = { name: string; html: string; file?: string }
+
+export type LocalSiteRecord = {
+  name: string
+  host: string
+  root: string
+  envName: string
+  adminUser?: string
+  adminPass?: string
+  adminEntry?: string
+}
 
 type SessionFile = {
   messages: Record<BuildChatPhase, ChatMsg[]>
   panel: NeedPanelState
   phase: BuildPhase
+  devMode?: DevMode
   selectedPaletteId?: string
   prototypeHtml?: string
   prototypePages?: PrototypePageRecord[]
+  localSite?: LocalSiteRecord | null
+  devProgress?: DevProgress
+  devPlan?: DevPlan | null
+}
+
+export type DevProgress = {
+  copied: boolean
+  finished: string[]
+  done: boolean
 }
 
 export function emptyPanel(): NeedPanelState {
@@ -90,7 +127,12 @@ export function emptyPanel(): NeedPanelState {
     confirmedSpec: null,
     needBaseline: null,
     protoSpec: null,
-    devSpec: null
+    devSpec: null,
+    wechat: '',
+    wechatQr: '',
+    wechatMode: '',
+    must: [],
+    mustNot: []
   }
 }
 
@@ -105,6 +147,8 @@ function cloneSpec(spec: ConfirmedNeedSpec, from: 'need' | 'proto'): ConfirmedNe
     audience: spec.audience,
     reference: spec.reference,
     notes: spec.notes,
+    must: [...(spec.must || [])],
+    mustNot: [...(spec.mustNot || [])],
     columns: spec.columns.map((item) => ({ ...item })),
     colors: spec.colors.map((item) => ({ ...item })),
     pages: spec.pages.map((item) => ({ ...item }))
@@ -159,6 +203,8 @@ function snapshotConfirmed(panel: NeedPanelState, from: 'need' | 'proto'): Confi
     audience: panel.audience,
     reference: panel.reference,
     notes: panel.notes,
+    must: [...(panel.must || [])],
+    mustNot: [...(panel.mustNot || [])],
     columns: panel.columns,
     colors: panel.colors,
     pages: panel.pages
@@ -179,21 +225,53 @@ function mergeAboutAndContact(columns: PanelColumn[]): PanelColumn[] {
 }
 
 let activeSiteId = ''
+let boundAccount = ''
 
 function sitesRoot(): string {
-  return path.join(app.getPath('userData'), 'sites')
+  const key = accountKey() || '_signedout'
+  if (key !== boundAccount) {
+    boundAccount = key
+    activeSiteId = ''
+  }
+  return path.join(accountDir(), 'sites')
 }
 
 function sessionPath(id: string): string {
   return path.join(sitesRoot(), id, 'session.json')
 }
 
-function legacyPath(): string {
-  return path.join(app.getPath('userData'), 'build-session.json')
+function emptySession(): SessionFile {
+  return {
+    messages: { need: [], proto: [], dev: [] },
+    panel: emptyPanel(),
+    phase: 'need',
+    devMode: 'build',
+    localSite: null,
+    devProgress: { copied: false, finished: [], done: false }
+  }
 }
 
-function emptySession(): SessionFile {
-  return { messages: { need: [], proto: [] }, panel: emptyPanel(), phase: 'need' }
+function normalizeDevMode(value: unknown): DevMode {
+  return value === 'talk' || value === 'bug' ? value : 'build'
+}
+
+function normalizeLocalSite(raw: Partial<SessionFile> | null | undefined): LocalSiteRecord | null {
+  const row = raw?.localSite
+  if (!row || typeof row !== 'object') return null
+  const host = String(row.host || '').trim()
+  const root = String(row.root || '').trim()
+  if (!host || !root) return null
+  const site: LocalSiteRecord = {
+    name: String(row.name || host).trim() || host,
+    host,
+    root,
+    envName: String(row.envName || '').trim()
+  }
+  for (const key of ['adminUser', 'adminPass', 'adminEntry'] as const) {
+    const value = String(row[key] || '').trim()
+    if (value) site[key] = value
+  }
+  return site
 }
 
 function messageSeq(id?: string): number {
@@ -253,10 +331,13 @@ export function stampMessageIds(messages: ChatMsg[]): { messages: ChatMsg[]; cha
 function stampSession(file: SessionFile): { file: SessionFile; changed: boolean } {
   const need = stampMessageIds(file.messages.need)
   const proto = stampMessageIds(file.messages.proto)
-  const changed = need.changed || proto.changed
+  const dev = stampMessageIds(file.messages.dev)
+  const changed = need.changed || proto.changed || dev.changed
   return {
     changed,
-    file: changed ? { ...file, messages: { need: need.messages, proto: proto.messages } } : file
+    file: changed
+      ? { ...file, messages: { need: need.messages, proto: proto.messages, dev: dev.messages } }
+      : file
   }
 }
 
@@ -279,7 +360,12 @@ function normalize(raw: Partial<SessionFile> | null | undefined): SessionFile {
       raw?.panel?.columns?.length ? raw.panel.columns : emptyPanel().columns
     ),
     colors: Array.isArray(raw?.panel?.colors) ? raw.panel.colors : [],
-    pages: Array.isArray(raw?.panel?.pages) ? raw.panel.pages.filter(isPanelPage) : []
+    pages: Array.isArray(raw?.panel?.pages) ? raw.panel.pages.filter(isPanelPage) : [],
+    wechat: typeof raw?.panel?.wechat === 'string' ? raw.panel.wechat : '',
+    wechatQr: typeof raw?.panel?.wechatQr === 'string' ? raw.panel.wechatQr : '',
+    must: wishList(raw?.panel?.must),
+    mustNot: wishList(raw?.panel?.mustNot),
+    wechatMode: ['client', 'placeholder', 'none'].includes(String(raw?.panel?.wechatMode)) ? (raw!.panel!.wechatMode as WechatMode) : ''
   }
   const frozenNeed = raw?.panel?.needBaseline?.pages
     ? raw.panel.needBaseline
@@ -293,27 +379,116 @@ function normalize(raw: Partial<SessionFile> | null | undefined): SessionFile {
   return {
     messages: {
       need: Array.isArray(raw?.messages?.need) ? raw.messages.need : [],
-      proto: Array.isArray(raw?.messages?.proto) ? raw.messages.proto : []
+      proto: Array.isArray(raw?.messages?.proto) ? raw.messages.proto : [],
+      dev: Array.isArray(raw?.messages?.dev) ? raw.messages.dev : []
     },
     panel,
     phase: phase === 'proto' || phase === 'dev' || phase === 'deploy' ? phase : 'need',
+    devMode: normalizeDevMode(raw?.devMode),
     selectedPaletteId: raw?.selectedPaletteId || '',
     prototypeHtml: typeof raw?.prototypeHtml === 'string' ? raw.prototypeHtml : '',
     prototypePages: Array.isArray(raw?.prototypePages)
       ? raw.prototypePages
           .filter((row) => row && typeof row === 'object' && String((row as PrototypePageRecord).name || '').trim())
-          .map((row) => ({
-            name: String((row as PrototypePageRecord).name).trim(),
-            html: String((row as PrototypePageRecord).html || '')
-          }))
+          .map((row) => {
+            const file = String((row as PrototypePageRecord).file || '').trim().toLowerCase()
+            const english = /^[a-z0-9]+(?:-[a-z0-9]+)*\.html$/.test(file) ? file : ''
+            return {
+              name: String((row as PrototypePageRecord).name).trim(),
+              html: String((row as PrototypePageRecord).html || ''),
+              ...(english ? { file: english } : {})
+            }
+          })
           .filter((row) => row.html.includes('<'))
-      : []
+      : [],
+    localSite: normalizeLocalSite(raw),
+    devProgress: normalizeDevProgress(raw?.devProgress),
+    devPlan: normalizeDevPlan(raw?.devPlan)
   }
+}
+
+function normalizeDevProgress(raw: unknown): DevProgress {
+  const row = raw && typeof raw === 'object' ? (raw as Partial<DevProgress>) : {}
+  const finished = Array.isArray(row.finished) ? row.finished.map((item) => String(item).trim()).filter(Boolean) : []
+  return { copied: Boolean(row.copied), finished: [...new Set(finished)], done: Boolean(row.done) }
+}
+
+function normalizeDevPlan(raw: unknown): DevPlan | null {
+  if (!raw || typeof raw !== 'object') return null
+  const row = raw as Partial<DevPlan>
+  const entries = Array.isArray(row.entries)
+    ? row.entries
+        .map((item) => {
+          if (!item || typeof item !== 'object') return null
+          const entry = item as Record<string, unknown>
+          const ownerRaw = entry.owner && typeof entry.owner === 'object' ? (entry.owner as Record<string, unknown>) : {}
+          const kind = String(ownerRaw.kind || '')
+          if (kind !== 'site' && kind !== 'page-text' && kind !== 'article') return null
+          const text = String(entry.text || '').trim()
+          if (!text) return null
+          return {
+            page: String(entry.page || '').trim() || '未命名页',
+            block: String(entry.block || '').trim() || '正文',
+            text,
+            ...(Number(entry.item) >= 1 ? { item: Math.floor(Number(entry.item)) } : {}),
+            owner: {
+              kind: kind as DevPlan['entries'][number]['owner']['kind'],
+              target: String(ownerRaw.target || '').trim(),
+              field: String(ownerRaw.field || '').trim()
+            }
+          }
+        })
+        .filter((item): item is DevPlan['entries'][number] => Boolean(item))
+    : []
+  const protoHash = String(row.protoHash || '').trim()
+  // 允许「有效哈希 + 空 entries」（无写死中文的站）；哈希空才丢弃
+  if (!protoHash) return null
+  return {
+    at: String(row.at || ''),
+    protoHash,
+    entries,
+    degraded: Boolean((row as { degraded?: boolean }).degraded)
+  }
+}
+
+export function readDevProgress(): DevProgress {
+  return load().devProgress || { copied: false, finished: [], done: false }
+}
+
+export function writeDevProgress(next: DevProgress): DevProgress {
+  const file = load()
+  file.devProgress = normalizeDevProgress(next)
+  save(file)
+  return file.devProgress
+}
+
+export function readDevPlan(): DevPlan | null {
+  return load().devPlan || null
+}
+
+export function writeDevPlan(next: DevPlan | null): DevPlan | null {
+  const file = load()
+  file.devPlan = next ? normalizeDevPlan(next) : null
+  save(file)
+  return file.devPlan || null
+}
+
+export function readLocalSite(): LocalSiteRecord | null {
+  return load().localSite || null
+}
+
+export function writeLocalSite(site: LocalSiteRecord | null): LocalSiteRecord | null {
+  const file = load()
+  file.localSite = site
+  save(file)
+  return site
 }
 
 function readSessionFile(id: string): SessionFile {
   try {
-    const file = stampSession(normalize(JSON.parse(fs.readFileSync(sessionPath(id), 'utf-8')) as Partial<SessionFile>))
+    const text = readVaultText(sessionPath(id))
+    if (!text) return emptySession()
+    const file = stampSession(normalize(JSON.parse(text) as Partial<SessionFile>))
     if (file.changed) writeSessionFile(id, file.file)
     return file.file
   } catch {
@@ -324,7 +499,7 @@ function readSessionFile(id: string): SessionFile {
 function writeSessionFile(id: string, file: SessionFile): void {
   const dir = path.dirname(sessionPath(id))
   fs.mkdirSync(dir, { recursive: true })
-  fs.writeFileSync(sessionPath(id), JSON.stringify(file, null, 2), 'utf-8')
+  writeVaultText(sessionPath(id), JSON.stringify(file, null, 2))
 }
 
 function requireSite(): string {
@@ -345,16 +520,7 @@ export function peekSiteSession(id: string): SessionFile {
 }
 
 export function createSiteSession(id: string): SessionFile {
-  const legacy = legacyPath()
-  let session = emptySession()
-  if (fs.existsSync(legacy)) {
-    try {
-      session = normalize(JSON.parse(fs.readFileSync(legacy, 'utf-8')) as Partial<SessionFile>)
-      fs.renameSync(legacy, `${legacy}.bak`)
-    } catch {
-      session = emptySession()
-    }
-  }
+  const session = emptySession()
   writeSessionFile(id, session)
   activeSiteId = id
   return session
@@ -387,12 +553,51 @@ export function saveChatImage(bytes: Buffer, title: string): string {
   const ext = bytes[0] === 0x89 ? 'png' : bytes[0] === 0xff ? 'jpg' : 'png'
   const slug = title.replace(/[^\u4e00-\u9fa5\w]+/g, '').slice(0, 16) || 'img'
   const file = `${slug}-${Date.now().toString(36)}.${ext}`
-  fs.writeFileSync(path.join(dir, file), bytes)
+  writeVaultBuffer(path.join(dir, file), bytes)
   return file
+}
+
+/** 需求面板上传的微信二维码，存进站点 images 目录 */
+export function saveWechatQr(bytes: Buffer): NeedPanelState {
+  const name = saveChatImage(bytes, '微信二维码')
+  const file = load()
+  file.panel = { ...file.panel, wechatQr: name, wechatMode: 'client' }
+  save(file)
+  return file.panel
+}
+
+export function setWechatMode(mode: WechatMode): NeedPanelState {
+  const file = load()
+  file.panel = { ...file.panel, wechatMode: mode }
+  save(file)
+  return file.panel
+}
+
+/** 用户传的二维码（data URL），没传或没选「上传」时为空 */
+export function wechatQrSrc(panel: NeedPanelState): string {
+  if (panel.wechatMode !== 'client' || !panel.wechatQr) return ''
+  try {
+    const full = path.join(sitesRoot(), requireSite(), 'images', path.basename(panel.wechatQr))
+    return fs.existsSync(full) ? fileToDataUrl(full) : ''
+  } catch {
+    return ''
+  }
 }
 
 export function getSessionPhase(): BuildPhase {
   return load().phase
+}
+
+export function getDevMode(): DevMode {
+  return normalizeDevMode(load().devMode)
+}
+
+export function setDevMode(next: DevMode): DevMode {
+  const file = load()
+  if (file.phase !== 'dev') return getDevMode()
+  file.devMode = normalizeDevMode(next)
+  save(file)
+  return file.devMode
 }
 
 export function setSessionPhase(phase: BuildPhase): BuildPhase {
@@ -411,6 +616,7 @@ export function setSessionPhase(phase: BuildPhase): BuildPhase {
       protoSpec: proto,
       devSpec: file.panel.devSpec || cloneSpec(proto, 'proto')
     }
+    file.devMode = 'build'
   }
   file.phase = phase
   save(file)
@@ -462,7 +668,10 @@ export function readPrototypePages(): PrototypePageRecord[] {
 
 export function writePrototypePages(pages: PrototypePageRecord[]): PrototypePageRecord[] {
   const file = load()
-  file.prototypePages = pages.filter((row) => row.name && row.html.includes('<'))
+  const rows = pages
+    .filter((row) => row.name && row.html.includes('<'))
+    .map((row) => ({ ...row, html: fillItems(row.html) }))
+  file.prototypePages = normalizePageLinks(rows, file.prototypePages || [])
   save(file)
   return file.prototypePages
 }
@@ -475,10 +684,10 @@ export function upsertPrototypePage(name: string, html: string): PrototypePageRe
   const index = pages.findIndex((item) => item.name === name)
   if (index >= 0) pages[index] = row
   else pages.push(row)
-  writePrototypePages(pages)
-  const home = pages.find((item) => item.name === '首页')
+  const saved = writePrototypePages(pages)
+  const home = saved.find((item) => item.name === '首页')
   if (home?.html) writePrototypeHtml(home.html)
-  return pages
+  return saved
 }
 
 export function readMessages(phase: BuildChatPhase): ChatMsg[] {
@@ -486,7 +695,8 @@ export function readMessages(phase: BuildChatPhase): ChatMsg[] {
 }
 
 function fileToDataUrl(filePath: string): string {
-  const buf = fs.readFileSync(filePath)
+  const buf = readVaultBuffer(filePath)
+  if (!buf) return ''
   const ext = path.extname(filePath).toLowerCase()
   const mime = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.webp' ? 'image/webp' : 'image/png'
   return `data:${mime};base64,${buf.toString('base64')}`
@@ -613,6 +823,7 @@ export function mergePanel(patch: Partial<NeedPanelState>): NeedPanelState {
   if (typeof patch.devChanges === 'string' && patch.devChanges.trim()) {
     next.devChanges = appendChangeLine(next.devChanges, patch.devChanges)
   }
+  if (patch.must?.length || patch.mustNot?.length) Object.assign(next, mergeWishes(next, patch))
   if (patch.columns?.length) next.columns = mergeAboutAndContact(patch.columns)
   if (patch.colors?.length) {
     next.colors = patch.colors.filter((item) => item && item.label && /^#[0-9a-fA-F]{6}$/.test(item.color))
@@ -637,4 +848,61 @@ export function matchIndustry(spoken: string): string {
     }
   }
   return text
+}
+
+function wishList(value: unknown): string[] {
+  return Array.isArray(value) ? value.map((row) => String(row ?? '').trim()).filter(Boolean).slice(0, 40) : []
+}
+
+export function wishKey(text: string): string {
+  return text
+    .replace(/[\s，。、,.;；：:“”"'！!？?（）()「」]/g, '')
+    .replace(/^(不需要|不要|需要|别|要)/, '')
+    .toLowerCase()
+}
+
+/** 用户明确要的、不要的：同一样东西后说的为准，从另一边删掉 */
+export function mergeWishes(
+  prev: { must?: string[]; mustNot?: string[] },
+  patch: { must?: string[]; mustNot?: string[] }
+): { must: string[]; mustNot: string[] } {
+  let must = [...(prev.must || [])]
+  let mustNot = [...(prev.mustNot || [])]
+  const add = (list: string[], item: string) => (list.some((row) => wishKey(row) === wishKey(item)) ? list : [...list, item])
+  for (const item of wishList(patch.must)) {
+    if (!wishKey(item)) continue
+    mustNot = mustNot.filter((row) => wishKey(row) !== wishKey(item))
+    must = add(must, item)
+  }
+  for (const item of wishList(patch.mustNot)) {
+    if (!wishKey(item)) continue
+    must = must.filter((row) => wishKey(row) !== wishKey(item))
+    mustNot = add(mustNot, item)
+  }
+  return { must, mustNot }
+}
+
+/** 交给设计师的需求：只给当前这一版，不带旧快照 */
+export function designerPanel(panel: NeedPanelState): Partial<NeedPanelState> {
+  const rest: Partial<NeedPanelState> = { ...panel }
+  delete rest.confirmedSpec
+  delete rest.needBaseline
+  delete rest.protoSpec
+  delete rest.devSpec
+  delete rest.devChanges
+  return rest
+}
+
+export function wishBlock(panel: { must?: string[]; mustNot?: string[] }): string {
+  const must = panel.must || []
+  const not = panel.mustNot || []
+  if (!must.length && !not.length) return ''
+  return [
+    '用户明确提的要求（必须照做，交稿后程序会逐条检查）：',
+    must.length ? `要（必须画进相关的页面）：${must.join('；')}` : '',
+    formWishes(must).length ? `其中「${formWishes(must).join('」「')}」要画成真的表单：有输入框（比如姓名、电话、内容）和提交按钮，只放一个按钮或链接不算` : '',
+    not.length ? `不要（任何页面都不许出现，也不许另编一个来代替）：${not.join('；')}` : ''
+  ]
+    .filter(Boolean)
+    .join('\n')
 }

@@ -1,10 +1,24 @@
 /** 预览用：只在预览里换页或滚锚点，禁止任何外链、新窗口和跳出 iframe 的跳转。 */
-export function buildProtoPreviewDoc(raw: string): string {
+export function buildProtoPreviewDoc(raw: string, query = ''): string {
   if (!raw) return ''
-  const boot = PREVIEW_BOOT + PREVIEW_EDIT_BOOT
-  if (/<head[^>]*>/i.test(raw)) return raw.replace(/<head[^>]*>/i, (tag) => `${tag}${boot}`)
-  if (/<html[^>]*>/i.test(raw)) return raw.replace(/<html[^>]*>/i, (tag) => `${tag}<head>${boot}</head>`)
-  return `${boot}${raw}`
+  const html = query ? withPreviewQuery(raw) : raw
+  const boot = previewQueryBoot(query) + PREVIEW_BOOT + PREVIEW_EDIT_BOOT
+  if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (tag) => `${tag}${boot}`)
+  if (/<html[^>]*>/i.test(html)) return html.replace(/<html[^>]*>/i, (tag) => `${tag}<head>${boot}</head>`)
+  return `${boot}${html}`
+}
+
+/** srcdoc 里 location.search 永远为空，换页带的 ?q= 只能由预览转交给页面脚本 */
+function withPreviewQuery(raw: string): string {
+  return raw.replace(/(<script\b[^>]*>)([\s\S]*?)(<\/script>)/gi, (_all, open: string, code: string, close: string) =>
+    open + code.replace(/\b(?:window\.|document\.)?location\.search\b/g, '(window.__JZ_SEARCH__||location.search)') + close
+  )
+}
+
+function previewQueryBoot(query: string): string {
+  if (!query) return ''
+  const search = query.startsWith('?') ? query : `?${query}`
+  return `<script>window.__JZ_SEARCH__=${JSON.stringify(search).replace(/</g, '\\u003c')};<\/script>`
 }
 
 const PREVIEW_BOOT = `<script>(function(){
@@ -61,6 +75,19 @@ function blockJump(e){
     return;
   }
 }
+function submitGet(e){
+  e.preventDefault();
+  var f=e.target;
+  if(!f||!f.getAttribute)return;
+  var act=(f.getAttribute("action")||"").trim().split("#")[0].split("?")[0];
+  if((f.getAttribute("method")||"get").toLowerCase()!=="get"||!/\\.html?$/i.test(act))return;
+  if(window.__JZ_EDIT__){
+    window.parent.postMessage({ source:"jz-proto-hint", text:"编辑模式下不能搜索，先关掉编辑再搜" }, "*");
+    return;
+  }
+  var q=new URLSearchParams(new FormData(f)).toString();
+  window.parent.postMessage({ source:"jz-proto", href:act+(q?"?"+q:"") }, "*");
+}
 function sections(){
   return [].slice.call(document.querySelectorAll("section.hero, section.section, section.cta-section, main section"));
 }
@@ -106,7 +133,7 @@ function boot(){
   pinLinks();
   document.addEventListener("click",blockJump,true);
   document.addEventListener("auxclick",blockJump,true);
-  document.addEventListener("submit",function(e){e.preventDefault();},true);
+  document.addEventListener("submit",submitGet,true);HTMLFormElement.prototype.submit=function(){if(this.requestSubmit)this.requestSubmit();};
   wireNav();
   wireCta();
 }

@@ -2,36 +2,49 @@
 import { nextTick, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import AppNav from '@/components/shell/AppNav.vue'
+import TrialEndedMask from '@/components/shell/TrialEndedMask.vue'
 import GuidedTour from '@/components/shell/GuidedTour.vue'
 import { APP_TOUR_STEPS } from '@/config/app-tour'
 import { appTourOpen } from '@/composables/app-tour-controller'
+import { installSplashOpen } from '@/composables/install-splash-controller'
+import { useSessionStore } from '@/stores/session'
 import { useTourStore } from '@/stores/tour'
 
 const route = useRoute()
+const session = useSessionStore()
 const tour = useTourStore()
 
+function phone(): string {
+  return session.user?.phone || ''
+}
+
 async function tryStartTour() {
-  if (tour.completed || route.path !== '/dashboard') return
+  if (installSplashOpen.value || !phone() || tour.completed || route.path !== '/dashboard') return
   await nextTick()
   window.setTimeout(() => {
+    if (installSplashOpen.value || !phone() || tour.completed || route.path !== '/dashboard' || appTourOpen.value) return
     appTourOpen.value = true
   }, 450)
 }
 
 async function onTourDone() {
-  await tour.complete()
+  const current = phone()
+  if (current) await tour.complete(current)
 }
 
 onMounted(async () => {
-  await tour.refresh()
+  await tour.refresh(phone())
   await tryStartTour()
 })
 
 watch(
-  () => route.path,
-  () => {
-    if (!tour.ready || tour.completed || appTourOpen.value) return
-    void tryStartTour()
+  [() => route.path, installSplashOpen, () => session.user?.phone],
+  async () => {
+    const current = phone()
+    if (!current) return
+    if (!tour.ready || tour.state === null) await tour.refresh(current)
+    if (tour.completed || appTourOpen.value) return
+    await tryStartTour()
   }
 )
 </script>
@@ -44,6 +57,7 @@ watch(
       <div class="main-body thin-scroll">
         <router-view />
       </div>
+      <TrialEndedMask />
     </div>
     <GuidedTour
       v-model="appTourOpen"
@@ -56,9 +70,9 @@ watch(
 
 <style scoped>
 .app-main{position:relative;display:flex;flex-direction:column;min-height:0;}
-.main-body{flex:1;min-height:0;min-width:0;overflow:auto;display:flex;flex-direction:column;}
+.main-body{position:relative;flex:1;min-height:0;min-width:0;overflow:auto;display:flex;flex-direction:column;}
 .main-drag{
-  position:absolute;top:0;left:0;right:138px;height:40px;z-index:5;
+  position:absolute;top:0;left:0;right:142px;height:40px;z-index:5;
   -webkit-app-region:drag;user-select:none;pointer-events:auto;
 }
 .main-body :is(a,input:not(.password-input),textarea,select,label.search,.filter-chips,button:not(.password-toggle)){
