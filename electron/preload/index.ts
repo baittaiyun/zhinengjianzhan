@@ -86,7 +86,9 @@ const electronAPI: ElectronAPI = {
   model: {
     list: () => ipcRenderer.invoke('jz:model:list'),
     save: (payload) => ipcRenderer.invoke('jz:model:save', payload),
-    ping: (id: ModelSlotId) => ipcRenderer.invoke('jz:model:ping', { id })
+    ping: (id: ModelSlotId) => ipcRenderer.invoke('jz:model:ping', { id }),
+    supply: () => ipcRenderer.invoke('jz:model:supply'),
+    recharge: (packId: number) => ipcRenderer.invoke('jz:model:recharge', { packId })
   },
   workspace: {
     getPath: () => ipcRenderer.invoke('jz:workspace:getPath'),

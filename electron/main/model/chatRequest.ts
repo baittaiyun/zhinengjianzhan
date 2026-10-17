@@ -76,6 +76,8 @@ export function chatBody(
     body.enable_thinking = true
   } else if (url.includes('volces.com')) {
     body.thinking = { type: think ? 'enabled' : 'disabled' }
+  } else if (url.includes('api.siliconflow.cn')) {
+    body.enable_thinking = think
   } else if (think && /moonshot\.(cn|ai)/.test(url)) {
     body.thinking = { type: 'enabled' }
   }

@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import QRCode from 'qrcode'
 import { useSessionStore } from '@/stores/session'
+import type { ModelSupply } from '../../../electron/preload/api'
 
 type LivePlan = {
   id: number
@@ -21,6 +22,56 @@ const kefuQr = ref('')
 const kefuOpen = ref(false)
 const expireAt = computed(() => session.user?.expire || '—')
 
+type Pack = ModelSupply['packs'][number]
+const supply = ref<ModelSupply | null>(null)
+const packQr = ref('')
+const packHint = ref('')
+const packBusy = ref(false)
+const platform = computed(() => supply.value?.mode === 'platform')
+const balanceText = computed(() => {
+  const s = supply.value
+  if (!s) return ''
+  return s.unit === 'token' ? `${s.balanceToken.toLocaleString()} Token` : `${s.balance} 元`
+})
+
+function packGot(pack: Pack): string {
+  const s = supply.value
+  return s?.unit === 'token' ? `${Math.round(Number(pack.credit) * s.tokenPerYuan).toLocaleString()} Token` : `${pack.credit} 元`
+}
+
+function packGift(pack: Pack): string {
+  const gift = Math.round((Number(pack.credit) - Number(pack.price)) * 100) / 100
+  return gift > 0 ? gift.toFixed(2) : ''
+}
+
+async function loadSupply() {
+  const res = await window.electronAPI.model.supply()
+  if (res.ok) supply.value = res.data
+}
+
+async function onBuyPack(pack: Pack) {
+  if (mode.value !== 'wechat') {
+    packQr.value = ''
+    packHint.value = `「${pack.name}」走线下充值。付款后由管理员在后台给你加上余额。`
+    return
+  }
+  packBusy.value = true
+  packQr.value = ''
+  packHint.value = ''
+  const res = await window.electronAPI.model.recharge(pack.id)
+  packBusy.value = false
+  if (!res.ok) {
+    packHint.value = res.message
+    return
+  }
+  if (!res.data.code_url) {
+    packHint.value = '下单没有拿到付款码，请联系客服'
+    return
+  }
+  packQr.value = await QRCode.toDataURL(res.data.code_url, { margin: 1, width: 220 })
+  packHint.value = `请用微信扫码支付「${pack.name}」，付完点「刷新余额」。`
+}
+
 function isCurrent(plan: LivePlan): boolean {
   return plan.name === (session.user?.plan || '')
 }
@@ -30,6 +81,7 @@ function siteText(plan: LivePlan): string {
 }
 
 onMounted(async () => {
+  void loadSupply()
   const res = await window.electronAPI.auth.plans()
   if (!res.ok) {
     hint.value = res.message
@@ -81,7 +133,7 @@ async function onSelectPlan(plan: LivePlan) {
           <div class="summary-card wide">
             <div class="summary-copy">
               <span class="k">说明</span>
-              <strong class="summary-desc">Token 由你在各模型商自行购买，建站智脑只统计消耗</strong>
+              <strong class="summary-desc">{{ platform ? 'AI 用量从模型余额里扣，余额用完 AI 会暂停，可在下方「充值包」充值' : 'Token 由你在各模型商自行购买，建站智脑只统计消耗' }}</strong>
             </div>
             <button type="button" class="kefu-btn" @click="kefuOpen = true">联系客服</button>
           </div>
@@ -91,6 +143,7 @@ async function onSelectPlan(plan: LivePlan) {
 
         <img v-if="qr" class="pay-qr" :src="qr" alt="微信支付二维码">
 
+        <h3 v-if="platform" class="sec-title">会员套餐</h3>
         <div class="plan-grid">
           <article
             v-for="plan in plans"
@@ -127,6 +180,37 @@ async function onSelectPlan(plan: LivePlan) {
             </button>
           </article>
         </div>
+
+        <section v-if="platform" class="pack-section">
+          <div class="pack-head">
+            <h3 class="sec-title">充值包</h3>
+            <div class="pack-bal">
+              <span>模型余额</span>
+              <strong>{{ balanceText }}</strong>
+              <button type="button" class="kefu-btn" :disabled="packBusy" @click="loadSupply">刷新余额</button>
+            </div>
+          </div>
+          <p v-if="packHint" class="ai-live hint">{{ packHint }}</p>
+          <p v-else-if="mode !== 'wechat'" class="ai-live hint">当前是线下充值。选好充值包后，付款由管理员在后台给你加上余额。</p>
+          <img v-if="packQr" class="pay-qr" :src="packQr" alt="微信支付二维码">
+          <div v-if="supply?.packs.length" class="plan-grid">
+            <article v-for="pack in supply.packs" :key="pack.id" class="card plan-card pack-card">
+              <div class="plan-head">
+                <h4 class="plan-name">{{ pack.name }}</h4>
+                <span v-if="packGift(pack)" class="badge b-info">送 {{ packGift(pack) }} 元</span>
+              </div>
+              <div class="plan-price">
+                <strong>{{ pack.price }}</strong>
+                <span class="price-note">元</span>
+              </div>
+              <ul class="plan-meta">
+                <li><span>到账</span><em>{{ packGot(pack) }}</em></li>
+              </ul>
+              <button type="button" class="btn btn-primary plan-act" :disabled="packBusy" @click="onBuyPack(pack)">{{ mode === 'wechat' ? '微信支付' : '线下充值' }}</button>
+            </article>
+          </div>
+          <p v-else class="pack-empty">服务商还没上架充值包</p>
+        </section>
       </div>
     </div>
     <div v-if="kefuOpen" class="kefu-mask" @click.self="kefuOpen = false">
@@ -221,6 +305,14 @@ async function onSelectPlan(plan: LivePlan) {
   flex:1;margin:0 0 16px;padding-left:18px;color:var(--sub);font-size:13px;line-height:1.85;
 }
 .plan-act{width:100%;justify-content:center;margin-top:auto;}
+.sec-title{margin:0 0 12px;font-size:15px;font-weight:700;color:var(--text);}
+.pack-section{margin-top:28px;}
+.pack-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px;}
+.pack-head .sec-title{margin:0;}
+.pack-bal{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--muted);}
+.pack-bal strong{font-size:18px;color:var(--text);}
+.pack-card{min-height:0;}
+.pack-empty{margin:0;color:var(--muted);font-size:13px;}
 
 @media (max-width:1100px){
   .page-gap{padding-right:0;}

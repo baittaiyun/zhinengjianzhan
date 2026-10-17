@@ -13,6 +13,7 @@ function imageSize(provider: string, model: string): string {
   const mid = model.toLowerCase()
   if (mid.includes('seedream')) return '2560x1440'
   if (provider === 'qwen-image') return '1664*928'
+  if (provider === 'siliconflow-image') return mid.includes('qwen-image') ? '1664x928' : '1024x1024'
   return '1920x1080'
 }
 
@@ -48,6 +49,10 @@ export async function generateChatImage(prompt: string, label = '一张'): Promi
     size
   }
   if (cred.provider === 'seedream' || cred.provider === 'jimeng') body.watermark = false
+  if (cred.provider === 'siliconflow-image') {
+    body.image_size = size
+    body.batch_size = 1
+  }
 
   const started = Date.now()
   imageGenNote(
@@ -85,6 +90,7 @@ export async function generateChatImage(prompt: string, label = '一张'): Promi
   imageGenNote(`[生图] ${label} 接口已返回 HTTP ${res.status}，已等 ${waitedSec(started)} 秒，开始读结果`)
   const json = (await res.json().catch(() => ({}))) as {
     data?: Array<{ b64_json?: string; b64Json?: string; url?: string }>
+    images?: Array<{ b64_json?: string; b64Json?: string; url?: string }>
     error?: { message?: string }
     message?: string
   }
@@ -93,7 +99,7 @@ export async function generateChatImage(prompt: string, label = '一张'): Promi
     imageGenNote(`[生图] ${label} 失败 ${message}，已等 ${waitedSec(started)} 秒`)
     throw new Error(message)
   }
-  const row = json.data?.[0]
+  const row = json.data?.[0] ?? json.images?.[0]
   if (!row) {
     imageGenNote(`[生图] ${label} 失败 出图接口没有返回图片，已等 ${waitedSec(started)} 秒`)
     throw new Error('出图接口没有返回图片')

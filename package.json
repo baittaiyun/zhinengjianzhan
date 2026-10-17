@@ -1,7 +1,7 @@
 {
   "name": "jianzhan-zhiniao-2",
-  "version": "1.0.0",
-  "description": "建站智脑 2.0 · 桌面壳（stub，未接业务）",
+  "version": "1.0.1",
+  "description": "建站智脑",
   "main": "./out/main/index.js",
   "author": "四川柏态云科技有限公司",
   "license": "UNLICENSED",
@@ -48,6 +48,7 @@
     "vue-tsc": "^2.2.0"
   },
   "build": {
+    "afterPack": "scripts/after-pack.cjs",
     "appId": "com.btyit.jianzhanzhiniao",
     "productName": "建站智脑",
     "copyright": "Copyright © 四川柏态云科技有限公司",
@@ -72,7 +73,7 @@
       "target": [
         "nsis"
       ],
-      "icon": "resources/logo.png",
+      "icon": "resources/icon.ico",
       "signAndEditExecutable": false
     },
     "nsis": {

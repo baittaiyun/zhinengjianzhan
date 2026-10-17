@@ -32,7 +32,7 @@ import {
   type BuildChatPhase,
   type NeedPanelState
 } from '../agent/buildSession'
-import { listModelSlots, saveModelSlot, type ModelSlotId } from '../model/ModelConfigService'
+import { clearSupply, currentSupply, listModelSlots, rechargeSupply, refreshSupply, saveModelSlot, type ModelSlotId } from '../model/ModelConfigService'
 import { dashboardSnapshot } from '../dashboard/DashboardService'
 
 function ok<T>(data: T): { ok: true; data: T } {
@@ -44,6 +44,7 @@ function fail(message: string, code = 'error'): { ok: false; code: string; messa
 }
 
 export function registerIpc(): void {
+  void refreshSupply().catch(() => undefined)
   ipcMain.handle('window:minimize', () => {
     const win = getMainWindow()
     winTrace(`main minimize win=${win ? 'ok' : 'null'}`)
@@ -80,7 +81,9 @@ export function registerIpc(): void {
 
   ipcMain.handle('jz:auth:login', async (_e, payload: { phone?: string; password?: string }) => {
     try {
-      return ok(await AuthService.login(String(payload?.phone || ''), String(payload?.password || '')))
+      const user = await AuthService.login(String(payload?.phone || ''), String(payload?.password || ''))
+      await refreshSupply().catch(() => undefined)
+      return ok(user)
     } catch (err) {
       return fail(err instanceof Error ? err.message : '登录失败')
     }
@@ -101,6 +104,7 @@ export function registerIpc(): void {
   })
   ipcMain.handle('jz:auth:logout', () => {
     AuthService.logout()
+    clearSupply()
     return ok(true)
   })
   ipcMain.handle('jz:auth:session', () => ok(AuthService.session()))
@@ -334,6 +338,20 @@ export function registerIpc(): void {
       return ok(saveModelSlot({ id, provider: String(payload?.provider || ''), model: String(payload?.model || ''), apiKey: payload?.apiKey }))
     } catch (error) {
       return fail(error instanceof Error ? error.message : '保存失败')
+    }
+  })
+  ipcMain.handle('jz:model:supply', async () => {
+    try {
+      return ok(await refreshSupply())
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : '读不到服务商的模型设置', currentSupply().mode)
+    }
+  })
+  ipcMain.handle('jz:model:recharge', async (_e, payload: { packId?: number }) => {
+    try {
+      return ok(await rechargeSupply(Number(payload?.packId || 0)))
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : '充值下单失败')
     }
   })
   ipcMain.handle('jz:model:ping', async (_e, payload: { id?: ModelSlotId }) => {

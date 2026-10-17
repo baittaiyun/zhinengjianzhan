@@ -115,6 +115,18 @@ export type NeedPanelState = {
   mustNot: string[]
 }
 
+export type ModelSupply = {
+  mode: 'byok' | 'platform'
+  unit: 'money' | 'token'
+  tokenPerYuan: number
+  balance: string
+  balanceToken: number
+  month: string
+  packs: { id: number; name: string; price: string; credit: string }[]
+  slots: Partial<Record<ModelSlotId, { provider: string; model: string }>>
+  choices?: Partial<Record<ModelSlotId, { provider: string; model: string; name: string }[]>>
+}
+
 export type ModelSlotId = 'need' | 'design' | 'code' | 'image'
 export type ModelSlot = {
   id: ModelSlotId
@@ -355,6 +367,8 @@ export type ElectronAPI = {
     list: () => Promise<IpcOk<ModelSlot[]>>
     save: (payload: { id: ModelSlotId; provider: string; model: string; apiKey?: string }) => Promise<IpcResult<ModelSlot>>
     ping: (id: ModelSlotId) => Promise<IpcResult<string>>
+    supply: () => Promise<IpcResult<ModelSupply>>
+    recharge: (packId: number) => Promise<IpcResult<{ mode?: string; code_url?: string; amount?: string; credit?: string }>>
   }
   workspace: {
     getPath: () => Promise<IpcResult<{ path: string }>>

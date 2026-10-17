@@ -36,6 +36,11 @@ const SLIP = [159, 4, 194, 235, 105, 205, 95, 153, 236, 109, 128, 94, 212, 239, 
 const PIN = [247, 112, 182, 155, 26]
 const MARK = '04c6c5f10abc006874be686b'
 
+export function deskLink(): { api: string; token: string } | null {
+  recall()
+  return desk ? { ...desk } : null
+}
+
 export function platformOrigin(): string {
   const origin = SLIP.map((n, i) => String.fromCharCode(n ^ PIN[i % PIN.length])).join('')
   const mark = crypto.createHash('sha256').update('jz|' + origin).digest('hex').slice(0, 24)

@@ -1,9 +1,10 @@
 import { safeStorage } from 'electron'
 import { accountDir, accountFile } from '../auth/userScope'
 import { readVaultText, writeVaultText } from '../auth/VaultService'
+import { deskLink } from '../auth/AuthService'
 
-export type ChatProviderId = 'deepseek' | 'qwen' | 'doubao' | 'zhipu' | 'kimi' | 'minimax'
-export type ImageProviderId = 'seedream' | 'jimeng' | 'qwen-image'
+export type ChatProviderId = 'deepseek' | 'qwen' | 'doubao' | 'zhipu' | 'kimi' | 'minimax' | 'siliconflow'
+export type ImageProviderId = 'seedream' | 'jimeng' | 'qwen-image' | 'siliconflow-image'
 export type ModelSlotId = 'need' | 'design' | 'code' | 'image'
 
 export type ChatProvider = {
@@ -49,6 +50,12 @@ export const CHAT_PROVIDERS: ChatProvider[] = [
     label: 'MiniMax',
     chatUrl: 'https://api.minimaxi.com/v1/chat/completions',
     models: ['MiniMax-M3', 'MiniMax-M2.7']
+  },
+  {
+    id: 'siliconflow',
+    label: '硅基流动',
+    chatUrl: 'https://api.siliconflow.cn/v1/chat/completions',
+    models: ['deepseek-ai/DeepSeek-V4-Flash', 'Pro/zai-org/GLM-5.1', 'Pro/moonshotai/Kimi-K2.6', 'Qwen/Qwen3.8-27B']
   }
 ]
 
@@ -179,7 +186,36 @@ function toPublic(id: ModelSlotId, row: SlotFile): ModelSlotPublic {
   return { id, provider: row.provider, model: row.model, hasKey: Boolean(row.keyEnc) }
 }
 
+type SupplyPick = { provider: string; model: string }
+
+function pickPath(): string {
+  return accountFile('model-platform.json')
+}
+
+function loadPicks(): Partial<Record<ModelSlotId, SupplyPick>> {
+  try {
+    const text = readVaultText(pickPath())
+    return text ? (JSON.parse(text) as Partial<Record<ModelSlotId, SupplyPick>>) : {}
+  } catch {
+    return {}
+  }
+}
+
+/** 平台供应：客户选过、而且服务商还开放的模型；否则用服务商排第一的 */
+function platformPick(slot: ModelSlotId): SupplyPick | undefined {
+  const list = supply.choices?.[slot] || []
+  const saved = loadPicks()[slot]
+  const hit = saved ? list.find((item) => item.provider === saved.provider && item.model === saved.model) : undefined
+  return hit || list[0] || supply.slots[slot]
+}
+
 export function listModelSlots(): ModelSlotPublic[] {
+  if (supply.mode === 'platform') {
+    return SLOT_ORDER.map((id) => {
+      const pick = platformPick(id)
+      return { id, provider: pick?.provider || '', model: pick?.model || '', hasKey: true }
+    })
+  }
   const file = load()
   return SLOT_ORDER.map((id) => toPublic(id, file[id]))
 }
@@ -190,6 +226,18 @@ export function saveModelSlot(input: {
   model: string
   apiKey?: string
 }): ModelSlotPublic {
+  if (supply.mode === 'platform') {
+    const provider = String(input.provider || '').trim()
+    const model = String(input.model || '').trim()
+    if (!(supply.choices?.[input.id] || []).some((item) => item.provider === provider && item.model === model)) {
+      throw new Error('服务商没有开放这个模型，请刷新后重新选择')
+    }
+    const picks = loadPicks()
+    picks[input.id] = { provider, model }
+    accountDir()
+    writeVaultText(pickPath(), JSON.stringify(picks, null, 2))
+    return { id: input.id, provider, model, hasKey: true }
+  }
   const file = load()
   const prev = file[input.id]
   const next: SlotFile = {
@@ -204,7 +252,80 @@ export function saveModelSlot(input: {
   return toPublic(input.id, next)
 }
 
+export type ModelSupply = {
+  mode: 'byok' | 'platform'
+  unit: 'money' | 'token'
+  tokenPerYuan: number
+  balance: string
+  balanceToken: number
+  month: string
+  packs: { id: number; name: string; price: string; credit: string }[]
+  slots: Partial<Record<ModelSlotId, { provider: string; model: string }>>
+  choices?: Partial<Record<ModelSlotId, { provider: string; model: string; name: string }[]>>
+}
+
+const BYOK: ModelSupply = { mode: 'byok', unit: 'money', tokenPerYuan: 0, balance: '0.00', balanceToken: 0, month: '0.00', packs: [], slots: {} }
+let supply: ModelSupply = BYOK
+
+async function deskCall(path: string, body: Record<string, string> | null): Promise<Record<string, unknown>> {
+  const link = deskLink()
+  if (!link) throw new Error('请先登录')
+  const res = await fetch(link.api + path, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Jz-Token': link.token },
+    body: body ? new URLSearchParams(body).toString() : undefined,
+    signal: AbortSignal.timeout(20_000)
+  })
+  const json = (await res.json().catch(() => ({}))) as { code?: number; msg?: string; data?: Record<string, unknown> }
+  if (Number(json.code) !== 1) throw new Error(json.msg || `服务商接口返回 ${res.status}`)
+  return json.data || {}
+}
+
+/** 问所属服务商：平台供应还是客户自带 Key。没登录、没开通都按自带 Key。 */
+export async function refreshSupply(): Promise<ModelSupply> {
+  if (!deskLink()) {
+    supply = BYOK
+    return supply
+  }
+  const data = await deskCall('/api/jz/ai/wallet', null)
+  supply = data.mode === 'platform' ? { ...BYOK, ...(data as Partial<ModelSupply>), mode: 'platform' } : BYOK
+  return supply
+}
+
+export function currentSupply(): ModelSupply {
+  return supply
+}
+
+export function clearSupply(): void {
+  supply = BYOK
+}
+
+export async function rechargeSupply(packId: number): Promise<Record<string, unknown>> {
+  return deskCall('/api/jz/ai/recharge', { pack_id: String(packId) })
+}
+
+/** 平台供应：发到所属服务商，网址里带上官方域名，chatBody 照旧按域名补各家参数 */
+function supplied(slot: ModelSlotId, path: string, officialUrl: (provider: string) => string | undefined) {
+  const link = deskLink()
+  if (!link) throw new Error('请先登录')
+  const pick = platformPick(slot)
+  const official = pick?.provider ? officialUrl(pick.provider) : undefined
+  const label = slot === 'image' ? '图片设计师' : SLOT_LABEL[slot]
+  if (!pick?.model || !official) throw new Error(`服务商还没配好${label}的模型`)
+  const join = path.includes('?') ? '&' : '?'
+  return {
+    url: `${link.api}${path}${join}via=${new URL(official).host}&provider=${encodeURIComponent(pick.provider)}`,
+    model: pick.model,
+    apiKey: link.token,
+    provider: pick.provider
+  }
+}
+
 export function readChatCredential(slot: 'need' | 'design' | 'code'): { url: string; model: string; apiKey: string } {
+  if (supply.mode === 'platform') {
+    const got = supplied(slot, `/api/jz/ai/chat?slot=${slot}`, (id) => CHAT_PROVIDERS.find((item) => item.id === id)?.chatUrl)
+    return { url: got.url, model: got.model, apiKey: got.apiKey }
+  }
   const file = load()
   const row = file[slot]
   const provider = CHAT_PROVIDERS.find((item) => item.id === row.provider)
@@ -219,10 +340,12 @@ export function readChatCredential(slot: 'need' | 'design' | 'code'): { url: str
 const IMAGE_ENDPOINTS: Record<string, string> = {
   seedream: 'https://ark.cn-beijing.volces.com/api/v3/images/generations',
   jimeng: 'https://ark.cn-beijing.volces.com/api/v3/images/generations',
-  'qwen-image': 'https://dashscope.aliyuncs.com/compatible-mode/v1/images/generations'
+  'qwen-image': 'https://dashscope.aliyuncs.com/compatible-mode/v1/images/generations',
+  'siliconflow-image': 'https://api.siliconflow.cn/v1/images/generations'
 }
 
 export function readImageCredential(): { url: string; model: string; apiKey: string; provider: string } {
+  if (supply.mode === 'platform') return supplied('image', '/api/jz/ai/image', (id) => IMAGE_ENDPOINTS[id])
   const file = load()
   const row = file.image
   const url = IMAGE_ENDPOINTS[row.provider]
