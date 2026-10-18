@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import TitleBar from '@/components/shell/TitleBar.vue'
 import InstallSplash from '@/components/shell/InstallSplash.vue'
 import UpgradeDialog from '@/components/upgrade/UpgradeDialog.vue'
+import LowBalanceBar from '@/components/shell/LowBalanceBar.vue'
 import {
   closeInstallSplash,
   installSplashOpen,
@@ -34,5 +35,6 @@ const isFullBleed = computed(() => route.path === '/login')
     <TitleBar :web="webChrome" />
     <router-view />
     <UpgradeDialog v-if="!webChrome" />
+    <LowBalanceBar v-if="!webChrome" />
   </div>
 </template>

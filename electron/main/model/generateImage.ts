@@ -1,6 +1,6 @@
 import { imageGenNote } from './imageGenLog'
 import { noteImage } from '../dashboard/usageLedger'
-import { readImageCredential } from './ModelConfigService'
+import { afterPlatformCall, readImageCredential } from './ModelConfigService'
 
 const IMAGE_TIMEOUT_MS = 120_000
 const WAIT_NOTE_MS = 15_000
@@ -86,6 +86,7 @@ export async function generateChatImage(prompt: string, label = '一张'): Promi
   } finally {
     clearInterval(timer)
   }
+  afterPlatformCall(cred.url, res.status)
 
   imageGenNote(`[生图] ${label} 接口已返回 HTTP ${res.status}，已等 ${waitedSec(started)} 秒，开始读结果`)
   const json = (await res.json().catch(() => ({}))) as {

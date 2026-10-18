@@ -11,6 +11,7 @@ export type ReleaseCard = {
   force: boolean
   sha256: string
   size: number
+  url: string
   withdrawn: boolean
   newer: boolean
   notes: ReleaseNotes
@@ -61,6 +62,7 @@ export function asCard(raw: unknown): ReleaseCard | null {
   const row = raw as Record<string, unknown>
   const version = String(row.version || '')
   if (!/^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(version)) return null
+  const url = String(row.url || '')
   return {
     id: Number(row.id) || 0,
     version,
@@ -68,6 +70,7 @@ export function asCard(raw: unknown): ReleaseCard | null {
     force: Boolean(row.force),
     sha256: String(row.sha256 || '').toLowerCase(),
     size: Number(row.size) || 0,
+    url: /^https?:\/\/\S+$/i.test(url) ? url : '',
     withdrawn: Boolean(row.withdrawn),
     newer: Boolean(row.newer),
     notes: asNotes(row.notes)

@@ -18,6 +18,8 @@ import {
   readMessages,
   readPanel,
   readPrototypePages,
+  readProtoImages,
+  rememberProtoImages,
   writePrototypeHtml,
   writePrototypePages,
   type NeedPanelState,
@@ -48,7 +50,7 @@ import {
 import { beianText, emojiByBlock, fixBeian } from '../../../src/utils/protoAccept'
 import { fixFloat, packPart, unpackPart, wechatKit } from '../../../src/utils/protoFloat'
 import { designerPanel, wechatQrSrc, wishBlock } from '../agent/buildSession'
-import { briefOps, checkInteractions, fitHeader, hideOnNarrowCss, mobileHeaderAt375, overflowAt375, type HeaderFit, type OpResult } from './protoRenderCheck'
+import { briefOps, checkInteractions, fitHeader, hideOnNarrowCss, mobileHeaderAt375, overflowAt, sparseSections, tightenSparseCss, type HeaderFit, type OpResult } from './protoRenderCheck'
 import { navFileByName, normalizePageLinks } from '../../../src/utils/protoNav'
 import { getMainWindow } from '../win'
 
@@ -98,8 +100,8 @@ export async function repairProtoPages(): Promise<{ panel: NeedPanelState; html:
   const html = await repairMissingProtoPages(cred, panel, readPrototypePages())
   logBreadcrumbAudit(readPrototypePages(), panel)
   reportWishLeft(readPrototypePages())
-  if (isAcceptedPrototypeHtml(html)) writePrototypeHtml(html)
-  return { panel: readPanel(), html: isAcceptedPrototypeHtml(html) ? html : '' }
+  if (isDeliverablePrototypeHtml(html)) writePrototypeHtml(html)
+  return { panel: readPanel(), html: isDeliverablePrototypeHtml(html) ? html : '' }
 }
 
 function splitProtoBatches(pages: PanelPage[]): PanelPage[][] {
@@ -585,40 +587,56 @@ async function ensurePageCss(cred: Cred, panel: NeedPanelState, page: PrototypeP
   return html === page.html ? page : { ...page, html }
 }
 
-/** 375 宽打开这一页，整页比屏幕宽就只补窄屏 CSS，最多两轮；补了没变窄就不用 */
+const NARROW_STEPS: { width: number; media: string; rounds: number }[] = [
+  { width: 375, media: '@media (max-width:720px)', rounds: 2 },
+  { width: 768, media: '@media (max-width:1024px)', rounds: 1 },
+  { width: 1024, media: '@media (max-width:1280px)', rounds: 1 }
+]
+
+/** 按 375、768、1024 宽打开这一页，整页比屏幕宽就只补这一档的 CSS；补了没变窄就不用 */
 async function ensureNarrow(cred: Cred, page: PrototypePageRecord, theme: string): Promise<PrototypePageRecord> {
   let html = page.html
-  let hit = await overflowAt375(html)
-  for (let round = 0; round < 2 && hit; round += 1) {
-    const wide = hit
-    console.warn(`[proto] 「${page.name}」375 宽整页横向溢出，页面宽 ${wide.width}px，只补 CSS ${round + 1}/2：${wide.culprits.map((c) => c.sel).join('、')}`)
-    const user = [
-      '首页样式（全站主题，只能用这里 :root 已有的变量）：',
-      theme,
-      `这一页在 375px 宽的手机上比屏幕宽，整页宽到了 ${wide.width}px，会左右滚动。撑出屏幕的元素：`,
-      wide.culprits.map((c) => `${c.sel}（板块 ${c.block || '无'}，右边到 ${c.right}px，width ${c.width}，min-width ${c.minWidth}）：${c.html}`).join('\n'),
-      '只写修正用的 CSS，全部放进 @media (max-width:720px) { } 里：让这些元素不超过屏幕宽，可以改单列、换行、max-width:100%、去掉 min-width，表格可以给外层加 overflow-x:auto。不重新定义 :root，不写 html、body 的样式。'
-    ].join('\n\n')
-    try {
-      const raw = await askDesigner(cred, '你给一个网站原型页面补窄屏 CSS。只输出 CSS，不要解释，不改 HTML。', user)
-      logProtoReply(`${page.file || page.name}-narrow`, round, raw)
-      const css = cleanPatchCss(raw)
-      if (!css) break
-      const next = appendPageStyle(html, css)
-      const after = await overflowAt375(next)
-      if (after && after.width >= wide.width) {
-        console.warn('[proto] 补的窄屏 CSS 没让页面变窄，不用', page.name)
-        continue
+  for (const step of NARROW_STEPS) {
+    let hit = await overflowAt(html, step.width)
+    for (let round = 0; round < step.rounds && hit; round += 1) {
+      const wide = hit
+      console.warn(`[proto] 「${page.name}」${step.width} 宽整页横向溢出，页面宽 ${wide.width}px，只补 CSS ${round + 1}/${step.rounds}：${wide.culprits.map((c) => c.sel).join('、')}`)
+      const user = [
+        '首页样式（全站主题，只能用这里 :root 已有的变量）：',
+        theme,
+        `这一页在 ${step.width}px 宽的屏幕上比屏幕宽，整页宽到了 ${wide.width}px，会左右滚动。撑出屏幕的元素：`,
+        wide.culprits.map((c) => `${c.sel}（板块 ${c.block || '无'}，右边到 ${c.right}px，width ${c.width}，min-width ${c.minWidth}）：${c.html}`).join('\n'),
+        `只写修正用的 CSS，全部放进 ${step.media} { } 里：让这些元素不超过屏幕宽，可以减少列数、换行、max-width:100%、去掉 min-width，表格可以给外层加 overflow-x:auto。不重新定义 :root，不写 html、body 的样式。`
+      ].join('\n\n')
+      try {
+        const raw = await askDesigner(cred, '你给一个网站原型页面补响应式 CSS。只输出 CSS，不要解释，不改 HTML。', user)
+        logProtoReply(`${page.file || page.name}-narrow-${step.width}`, round, raw)
+        const css = cleanPatchCss(raw)
+        if (!css) break
+        const next = appendPageStyle(html, css)
+        const after = await overflowAt(next, step.width)
+        if (after && after.width >= wide.width) {
+          console.warn(`[proto] 补的 ${step.width} 宽 CSS 没让页面变窄，不用`, page.name)
+          continue
+        }
+        html = next
+        hit = after
+      } catch (error) {
+        console.warn('[proto] 补响应式 CSS 失败', page.name, errText(error))
+        break
       }
-      html = next
-      hit = after
-    } catch (error) {
-      console.warn('[proto] 补窄屏 CSS 失败', page.name, errText(error))
-      break
     }
+    if (hit) console.warn(`[proto] 「${page.name}」${step.width} 宽还是横向溢出，页面先留下：${hit.culprits.map((c) => c.sel).join('、')}`)
   }
-  if (hit) console.warn(`[proto] 「${page.name}」375 宽还是横向溢出，页面先留下：${hit.culprits.map((c) => c.sel).join('、')}`)
   return html === page.html ? page : { ...page, html }
+}
+
+/** 内容很矮、上下留白很大的板块（筛选条、标签条单独成块），程序直接收紧留白，不调 AI */
+async function ensureSparse(page: PrototypePageRecord): Promise<PrototypePageRecord> {
+  const hits = await sparseSections(page.html)
+  if (!hits.length) return page
+  console.warn(`[proto] 「${page.name}」板块留白过大，程序收紧：${hits.map((hit) => `${hit.block || hit.sel}（${hit.width} 宽 高 ${hit.height}px，内容 ${hit.content}px）`).join('、')}`)
+  return { ...page, html: appendPageStyle(page.html, tightenSparseCss(hits)) }
 }
 
 /** 375 宽顶栏只留左边商标、右边菜单按钮，多出来的按钮、链接、搜索框程序直接在窄屏藏掉 */
@@ -915,7 +933,7 @@ async function fetchAndParseProtoBatch(
       const repaired = await repairPage(cred, panel, row, spec, routePages)
       const styled = await ensurePageCss(cred, panel, repaired, spec, chrome?.css || pageStyleText(repaired.html))
       const narrow = await ensureNarrow(cred, styled, chrome?.css || pageStyleText(styled.html))
-      const slim = await ensureHeaderFit(await ensureMobileHeader(narrow))
+      const slim = await ensureSparse(await ensureHeaderFit(await ensureMobileHeader(narrow)))
       const wished = await ensureWishes(cred, panel, slim, spec, routePages)
       const fixed = await ensureInteractions(cred, panel, wished, spec, routePages)
       if (spec.name !== '首页' && !englishPageFile(fixed.file || '')) {
@@ -984,52 +1002,76 @@ async function rewordImagePrompt(prompt: string): Promise<string> {
   return raw.replace(/^```\w*\s*|\s*```$/g, '').trim() || prompt
 }
 
-async function applyImagesToHtml(
-  html: string,
-  images: { id: string; prompt: string }[],
-  brand: string,
-  onEach?: (done: number, total: number, html: string) => void
-): Promise<string> {
-  let out = html
-  const known = new Map(images.filter((image) => image.id && image.prompt).map((image) => [image.id, image]))
-  const pending = [...new Set([...bodyPlaceholderIds(out), ...urlPlaceholderIds(out)])].map(
-    (id) => known.get(id) || inferImagePrompts(`{{${id}}}`, brand)[0]
-  )
-  if (pending.length) imageGenNote(`[生图] 本批待生成 ${pending.length} 张`)
-  onEach?.(0, pending.length, out)
-  for (let index = 0; index < pending.length; index++) {
-    if (skipProtoImages) {
-      imageGenNote('[生图] 已进入开发，停止配图')
-      break
+/** 生一张图，被判敏感时换个说法再试一次；生不出来返回空串 */
+async function drawImage(image: { id: string; prompt: string }, index: number, total: number): Promise<string> {
+  let prompt = image.prompt
+  let reworded = false
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const label = `${image.id}（第 ${index + 1}/${total} 张，第 ${attempt + 1}/2 次）`
+    try {
+      const generated = await generateChatImage(prompt, label)
+      return `data:image/jpeg;base64,${generated.bytes.toString('base64')}`
+    } catch (error) {
+      if (reworded || !/sensitive|敏感/i.test(errText(error))) continue
+      reworded = true
+      imageGenNote(`[生图] ${image.id} 被判可能含敏感内容，原描述：${prompt}`)
+      prompt = await rewordImagePrompt(prompt).catch((e) => {
+        imageGenNote(`[生图] ${image.id} 换说法失败 ${errText(e)}`)
+        return prompt
+      })
+      imageGenNote(`[生图] ${image.id} 换了说法：${prompt}`)
     }
-    const image = pending[index]
-    let src = ''
-    let prompt = image.prompt
-    let reworded = false
-    for (let attempt = 0; attempt < 2 && !src; attempt++) {
-      const label = `${image.id}（第 ${index + 1}/${pending.length} 张，第 ${attempt + 1}/2 次）`
-      try {
-        const generated = await generateChatImage(prompt, label)
-        src = `data:image/jpeg;base64,${generated.bytes.toString('base64')}`
-      } catch (error) {
-        if (reworded || !/sensitive|敏感/i.test(errText(error))) continue
-        reworded = true
-        imageGenNote(`[生图] ${image.id} 被判可能含敏感内容，原描述：${prompt}`)
-        prompt = await rewordImagePrompt(prompt).catch((e) => {
-          imageGenNote(`[生图] ${image.id} 换说法失败 ${errText(e)}`)
-          return prompt
-        })
-        imageGenNote(`[生图] ${image.id} 换了说法：${prompt}`)
-      }
-    }
-    if (src) {
-      out = replaceUrlPlaceholder(out, image.id, src)
-      out = replacePlaceholderOutsideStyle(out, image.id, src)
-    }
-    else imageGenNote(`[生图] 放弃 ${image.id}`)
-    onEach?.(index + 1, pending.length, out)
   }
-  return softenStyleBlockPlaceholders(out)
+  return ''
+}
+
+function pagePlaceholderIds(html: string): string[] {
+  return [...new Set([...bodyPlaceholderIds(html), ...urlPlaceholderIds(html)])]
+}
+
+export type ProtoImageFill = { total: number; drawn: number; missing: string[] }
+
+/** 确认原型后统一生图：各页占位汇总去重，同一个 id 只生一次，填回所有页；没生出来的再补一轮 */
+export async function fillProtoImages(onEach?: (done: number, total: number) => void): Promise<ProtoImageFill> {
+  skipProtoImages = false
+  const panel = readPanel()
+  const pages = readPrototypePages()
+  const ids = [...new Set(pages.flatMap((page) => pagePlaceholderIds(page.html)))]
+  if (!ids.length) return { total: 0, drawn: 0, missing: [] }
+  const known = new Map(readProtoImages().map((row) => [row.id, row]))
+  const srcs = new Map<string, string>()
+  imageGenNote(`[生图] 确认原型，统一生图 ${ids.length} 张`)
+  onEach?.(0, ids.length)
+  for (let round = 0; round < 2 && srcs.size < ids.length && !skipProtoImages; round++) {
+    if (round) imageGenNote(`[生图] 还缺 ${ids.length - srcs.size} 张，再补一轮`)
+    for (let index = 0; index < ids.length; index++) {
+      if (skipProtoImages) break
+      const id = ids[index]
+      if (srcs.has(id)) continue
+      const image = known.get(id) || inferImagePrompts(`{{${id}}}`, panel.brand)[0]
+      const src = await drawImage(image, index, ids.length)
+      if (src) srcs.set(id, src)
+      onEach?.(srcs.size, ids.length)
+    }
+  }
+  const next = pages.map((page) => {
+    let html = page.html
+    for (const [id, src] of srcs) {
+      html = replaceUrlPlaceholder(html, id, src)
+      html = replacePlaceholderOutsideStyle(html, id, src)
+    }
+    html = softenStyleBlockPlaceholders(html)
+    return html === page.html ? page : { ...page, html }
+  })
+  writePrototypePages(next)
+  publishPreview(next, panel)
+  const missing = ids.filter((id) => !srcs.has(id))
+  if (missing.length) imageGenNote(`[生图] 放弃 ${missing.join('、')}`)
+  for (const page of next) {
+    const left = pagePlaceholderIds(page.html)
+    if (left.length) console.warn(`[proto] 「${page.name}」还有图片没生成：${left.join('、')}`)
+  }
+  return { total: ids.length, drawn: srcs.size, missing }
 }
 
 function fallbackPage(panel: NeedPanelState): string {
@@ -1059,33 +1101,13 @@ function homeFirst<T extends { name: string }>(list: T[]): T[] {
   return [...list.filter((p) => p.name === '首页'), ...list.filter((p) => p.name !== '首页')]
 }
 
+/** 原型阶段不生图，页面留着 {{id}} 占位；确认原型后由 fillProtoImages 统一生图 */
 async function finalizePrototypePages(
   pages: PrototypePageRecord[],
-  images: { id: string; prompt: string }[],
+  _images: { id: string; prompt: string }[],
   panel: NeedPanelState
 ): Promise<PrototypePageRecord[]> {
-  if (!pages.length) return [{ name: '首页', html: fallbackPage(panel) }]
-  const combined = pages.map((p) => p.html).join('\n')
-  const imageMap = new Map<string, { id: string; prompt: string }>()
-  for (const row of images) {
-    if (row.id && row.prompt) imageMap.set(row.id, row)
-  }
-  for (const row of inferImagePrompts(combined, panel.brand)) {
-    if (!imageMap.has(row.id)) imageMap.set(row.id, row)
-  }
-  const list = [...imageMap.values()]
-  const filled: PrototypePageRecord[] = []
-  for (const page of pages) {
-    if (!isDeliverablePrototypeHtml(page.html)) continue
-    let html = await applyImagesToHtml(page.html, list, panel.brand)
-    if (!isCompletePrototypeHtml(html)) html = page.html
-    if (!isAcceptedPrototypeHtml(html)) {
-      console.warn('[proto] 验收未过（缺图或页不完整）', page.name)
-      if (isDeliverablePrototypeHtml(page.html)) filled.push(page)
-      continue
-    }
-    filled.push({ ...page, html })
-  }
+  const filled = pages.filter((page) => isDeliverablePrototypeHtml(page.html))
   const linked = filled.map((page) => ({ ...page, html: fixHeaderRefs(page.html, filled, page.file || '') }))
   return linked.length ? linked : [{ name: '首页', html: fallbackPage(panel) }]
 }
@@ -1135,12 +1157,7 @@ async function runProtoStart(): Promise<{ panel: NeedPanelState; html: string }>
   }))
   const firstMissing = pageStates.find((item) => item.state === 'wait')
   if (firstMissing) firstMissing.state = 'writing'
-  const imageStates: ProtoImageWork[] = panel.pages.map((page) => ({
-    page: page.name,
-    done: 0,
-    total: 0,
-    state: 'wait'
-  }))
+  const imageStates: ProtoImageWork[] = []
   let coding = true
   const snapshot = (page?: { name: string; html: string }): ProtoWork => ({
     pages: pageStates.map((item) => ({ ...item })),
@@ -1149,31 +1166,12 @@ async function runProtoStart(): Promise<{ panel: NeedPanelState; html: string }>
     page
   })
   const push = (page?: { name: string; html: string }) => emitProtoWork(snapshot(page))
-  const imageJobs: Promise<void>[] = []
 
   function storePage(name: string, html: string): void {
     mergedPages = mergedPages.map((item) => (item.name === name ? { name, html } : item))
     writePrototypePages(mergedPages)
     publishPreview(mergedPages, panel)
     push({ name, html })
-  }
-
-  function startPageImages(name: string): void {
-    const row = mergedPages.find((item) => item.name === name)
-    const image = imageStates.find((item) => item.page === name)
-    if (!row || !image) return
-    imageJobs.push(
-      applyImagesToHtml(row.html, [...imageMap.values()], panel.brand, (done, total, html) => {
-        image.done = done
-        image.total = total
-        image.state = total === 0 || done >= total ? 'done' : 'drawing'
-        if (done > 0) storePage(name, html)
-        else push()
-      }).then((html) => {
-        image.state = 'done'
-        storePage(name, html)
-      })
-    )
   }
 
   push()
@@ -1203,6 +1201,7 @@ async function runProtoStart(): Promise<{ panel: NeedPanelState; html: string }>
       for (const img of parsed.images) {
         if (img.id && img.prompt) imageMap.set(img.id, img)
       }
+      rememberProtoImages(parsed.images)
       const ready = mergedPages.find(
         (item) => item.name === name && isDeliverablePrototypeHtml(item.html)
       )
@@ -1211,7 +1210,6 @@ async function runProtoStart(): Promise<{ panel: NeedPanelState; html: string }>
       publishPreview(mergedPages, panel)
       if (ready) {
         push(ready)
-        startPageImages(name)
       } else push()
     }
   } catch (error) {
@@ -1220,7 +1218,6 @@ async function runProtoStart(): Promise<{ panel: NeedPanelState; html: string }>
 
   coding = false
   push()
-  await Promise.all(imageJobs)
 
   for (let round = 0; round < 4; round++) {
     const missing = homeFirst(panel.pages).filter(
@@ -1249,6 +1246,7 @@ async function runProtoStart(): Promise<{ panel: NeedPanelState; html: string }>
       for (const img of parsed.images) {
         if (img.id && img.prompt) imageMap.set(img.id, img)
       }
+      rememberProtoImages(parsed.images)
       const ready = mergedPages.find(
         (item) => item.name === page.name && isDeliverablePrototypeHtml(item.html)
       )
@@ -1257,12 +1255,10 @@ async function runProtoStart(): Promise<{ panel: NeedPanelState; html: string }>
       publishPreview(mergedPages, panel)
       if (ready) {
         push(ready)
-        startPageImages(page.name)
       } else push()
     }
     coding = false
     push()
-    await Promise.all(imageJobs)
     const gained = mergedPages.filter((row) => isDeliverablePrototypeHtml(row.html)).length
     if (gained <= had) break
   }
@@ -1316,6 +1312,7 @@ async function repairMissingProtoPages(
     for (const img of parsed.images) {
       if (img.id && img.prompt) imageMap.set(img.id, img)
     }
+    rememberProtoImages(parsed.images)
   }
   const finalized = await finalizePrototypePages(merged, [...imageMap.values()], panel)
   writePrototypePages(finalized)

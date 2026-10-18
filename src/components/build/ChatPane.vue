@@ -633,7 +633,7 @@ defineExpose({ prefillDraft })
             </li>
           </ol>
         </article>
-        <article class="work-card">
+        <article v-if="work.images.length" class="work-card">
           <h3>配图 <LiveStatusText v-if="imageBusy" :text="imageHeadline" /><span v-else>{{ imageHeadline }}</span></h3>
           <ol>
             <li v-for="image in work.images" :key="image.page">

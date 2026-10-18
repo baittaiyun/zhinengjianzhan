@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import QRCode from 'qrcode'
 import { useSessionStore } from '@/stores/session'
 import type { ModelSupply } from '../../../electron/preload/api'
@@ -79,6 +79,11 @@ function isCurrent(plan: LivePlan): boolean {
 function siteText(plan: LivePlan): string {
   return plan.siteLimit == null ? '不限' : String(plan.siteLimit)
 }
+
+const offSupply = window.electronAPI.model.onSupply((payload) => {
+  supply.value = payload.supply
+})
+onUnmounted(offSupply)
 
 onMounted(async () => {
   void loadSupply()

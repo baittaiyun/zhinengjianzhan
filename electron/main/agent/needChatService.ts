@@ -33,7 +33,7 @@ import { resumeFinished, runDevAdmin } from '../build/DevJzService'
 import { hardcodedOnDisk, prototypeOnDisk, runDevBuild } from '../build/DevBuildService'
 import { emitDevWork } from '../build/devWork'
 import { downloadLocalSource, setupLocalSite } from '../build/LocalSiteService'
-import { stopProtoImageJobs } from '../build/ProtoDesignService'
+import { fillProtoImages } from '../build/ProtoDesignService'
 import {
   applyChatExtras,
   attachFixedStylePalettes,
@@ -256,8 +256,15 @@ function devMessage(text: string): { message: ChatMsg; panel: NeedPanelState } {
 }
 
 async function runDevKickoff(): Promise<{ message: ChatMsg; panel: NeedPanelState }> {
-  stopProtoImageJobs()
   try {
+    emitDevWork({ coding: true, file: '', files: [], note: '生成图片中' })
+    const shot = await fillProtoImages((done, total) => {
+      emitDevWork({ coding: true, file: '', files: [], note: `生成图片中 ${done}/${total}` })
+    }).catch((error) => {
+      console.warn('[dev] 确认原型后生图失败，先进开发', error instanceof Error ? error.message : error)
+      return null
+    })
+    if (shot?.missing.length) console.warn('[dev] 有图片没生成出来', shot.missing.join('、'))
     let site = readLocalSite()
     const installed = (root: string) =>
       fs.existsSync(path.join(root, 'application', 'admin', 'command', 'Install', 'install.lock'))

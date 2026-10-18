@@ -1,6 +1,7 @@
 import fs from 'fs'
 import { accountFile } from '../auth/userScope'
 import { readVaultText, writeVaultText } from '../auth/VaultService'
+import { afterPlatformCall } from '../model/ModelConfigService'
 
 export type UsageSlot = 'need' | 'design' | 'code' | 'image'
 
@@ -189,5 +190,6 @@ export function usageSummary(days: number): UsageSummary {
 export async function usageJson(res: Response, slot: TextSlot): Promise<unknown> {
   const body: unknown = await res.json().catch(() => ({}))
   noteUsage(slot, body)
+  afterPlatformCall(res.url, res.status)
   return body
 }

@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { BuildPhase, ChatMsg, CompareKind, DevMode, DevWork, ElectronAPI, LocalEnvInstallProgress, ModelSlotId, NeedPanelState, ProtoWork, UpgradeProgress } from './api'
+import type { BuildPhase, ChatMsg, CompareKind, DevMode, DevWork, ElectronAPI, LocalEnvInstallProgress, ModelSlotId, ModelSupply, NeedPanelState, ProtoWork, UpgradeProgress } from './api'
 
 const electronAPI: ElectronAPI = {
   window: {
@@ -88,7 +88,12 @@ const electronAPI: ElectronAPI = {
     save: (payload) => ipcRenderer.invoke('jz:model:save', payload),
     ping: (id: ModelSlotId) => ipcRenderer.invoke('jz:model:ping', { id }),
     supply: () => ipcRenderer.invoke('jz:model:supply'),
-    recharge: (packId: number) => ipcRenderer.invoke('jz:model:recharge', { packId })
+    recharge: (packId: number) => ipcRenderer.invoke('jz:model:recharge', { packId }),
+    onSupply: (handler: (payload: { supply: ModelSupply; blocked: boolean }) => void) => {
+      const listener = (_e: Electron.IpcRendererEvent, payload: { supply: ModelSupply; blocked: boolean }) => handler(payload)
+      ipcRenderer.on('jz:model:supplyChanged', listener)
+      return () => ipcRenderer.removeListener('jz:model:supplyChanged', listener)
+    }
   },
   workspace: {
     getPath: () => ipcRenderer.invoke('jz:workspace:getPath'),

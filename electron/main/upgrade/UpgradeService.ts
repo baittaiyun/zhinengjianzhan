@@ -64,13 +64,16 @@ export async function install(id: number, onProgress: (progress: UpgradeProgress
   fs.mkdirSync(dir, { recursive: true })
   const dest = path.join(dir, `${latest.version}.exe`)
   onProgress({ percent: 0, message: '正在下载安装包…' })
-  await postFile(platformOrigin() + '/api/jz/release/fetch', { product: 'desktop', id: String(latest.id) }, dest, (got, total) => {
+  const onBytes = (got: number, header: number) => {
+    const total = header || latest.size
     const percent = total > 0 ? Math.min(90, Math.round((got / total) * 90)) : 10
     onProgress({
       percent,
       message: total > 0 ? `下载中 ${Math.round(got / 1048576)} / ${Math.round(total / 1048576)} MB` : '下载中…'
     })
-  })
+  }
+  if (latest.url) await getFile(latest.url, dest, onBytes)
+  else await postFile(platformOrigin() + '/api/jz/release/fetch', { product: 'desktop', id: String(latest.id) }, dest, onBytes)
   onProgress({ percent: 92, message: '正在核对安装包…' })
   const hash = await sha256(dest)
   if (hash !== latest.sha256) {
@@ -126,32 +129,7 @@ function postFile(
   return new Promise((resolve, reject) => {
     const body = new URLSearchParams(fields).toString()
     const req = requestOf(url, body, 600000, (res) => {
-      const type = String(res.headers['content-type'] || '')
-      if ((res.statusCode || 500) >= 400 || type.includes('json') || type.includes('text/html')) {
-        const chunks: Buffer[] = []
-        res.on('data', (chunk: Buffer) => chunks.push(chunk))
-        res.on('end', () => {
-          let message = '下载失败'
-          try {
-            const json = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { msg?: string }
-            if (json.msg) message = json.msg
-          } catch {
-            /* 保持下载失败 */
-          }
-          reject(new Error(message))
-        })
-        return
-      }
-      const total = Number(res.headers['content-length'] || 0)
-      const out = fs.createWriteStream(dest)
-      let got = 0
-      res.on('data', (chunk: Buffer) => {
-        got += chunk.length
-        onBytes(got, total)
-      })
-      res.pipe(out)
-      out.on('finish', () => resolve())
-      out.on('error', () => reject(new Error('安装包没有存下来')))
+      save(res, dest, onBytes, '下载失败').then(resolve, reject)
     })
     req.on('error', () => reject(new Error('暂时连不上柏态云')))
     req.on('timeout', () => {
@@ -160,6 +138,71 @@ function postFile(
     })
     req.write(body)
     req.end()
+  })
+}
+
+// 平台清单里给的外部直链：跟随跳转，下载完照样核对 sha256。
+function getFile(url: string, dest: string, onBytes: (got: number, total: number) => void, hops = 0): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const target = new URL(url)
+    if (target.protocol !== 'https:' && target.protocol !== 'http:') {
+      reject(new Error('下载链接不正确'))
+      return
+    }
+    const lib = target.protocol === 'https:' ? https : http
+    const req = lib.get(target, { timeout: 600000 }, (res) => {
+      const status = res.statusCode || 500
+      const next = res.headers.location
+      if (status >= 300 && status < 400 && next) {
+        res.resume()
+        if (hops >= 5) reject(new Error('下载链接跳转太多次'))
+        else getFile(new URL(next, target).toString(), dest, onBytes, hops + 1).then(resolve, reject)
+        return
+      }
+      save(res, dest, onBytes, '下载链接打不开').then(resolve, reject)
+    })
+    req.on('error', () => reject(new Error('下载链接打不开')))
+    req.on('timeout', () => {
+      req.destroy()
+      reject(new Error('下载超时'))
+    })
+  })
+}
+
+function save(
+  res: http.IncomingMessage,
+  dest: string,
+  onBytes: (got: number, total: number) => void,
+  fallback: string
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const type = String(res.headers['content-type'] || '')
+    if ((res.statusCode || 500) >= 400 || type.includes('json') || type.includes('text/html')) {
+      const chunks: Buffer[] = []
+      res.on('data', (chunk: Buffer) => chunks.push(chunk))
+      res.on('end', () => {
+        let message = type.includes('text/html') && (res.statusCode || 500) < 400 ? '下载链接打开的是网页，不是安装包' : fallback
+        try {
+          const json = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { msg?: string }
+          if (json.msg) message = json.msg
+        } catch {
+          /* 保持原提示 */
+        }
+        reject(new Error(message))
+      })
+      return
+    }
+    const total = Number(res.headers['content-length'] || 0)
+    const out = fs.createWriteStream(dest)
+    let got = 0
+    res.on('data', (chunk: Buffer) => {
+      got += chunk.length
+      onBytes(got, total)
+    })
+    res.on('error', () => reject(new Error('下载中断')))
+    res.pipe(out)
+    out.on('finish', () => resolve())
+    out.on('error', () => reject(new Error('安装包没有存下来')))
   })
 }
 

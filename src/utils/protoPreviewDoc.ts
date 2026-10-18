@@ -1,11 +1,31 @@
 /** 预览用：只在预览里换页或滚锚点，禁止任何外链、新窗口和跳出 iframe 的跳转。 */
 export function buildProtoPreviewDoc(raw: string, query = ''): string {
   if (!raw) return ''
-  const html = query ? withPreviewQuery(raw) : raw
+  const shown = withImageBlocks(raw)
+  const html = query ? withPreviewQuery(shown) : shown
   const boot = previewQueryBoot(query) + PREVIEW_BOOT + PREVIEW_EDIT_BOOT
   if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (tag) => `${tag}${boot}`)
   if (/<html[^>]*>/i.test(html)) return html.replace(/<html[^>]*>/i, (tag) => `${tag}<head>${boot}</head>`)
   return `${boot}${html}`
+}
+
+/** 确认原型前还没生图：{{id}} 占位在预览里画成渐变色块，存的页面不动 */
+const BLOCK_COLORS = [['#c7d2fe', '#818cf8'], ['#bae6fd', '#38bdf8'], ['#fde68a', '#f59e0b'], ['#bbf7d0', '#34d399'], ['#fbcfe8', '#f472b6'], ['#ddd6fe', '#a78bfa']]
+
+function imageBlock(id: string, index: number): string {
+  const [from, to] = BLOCK_COLORS[index % BLOCK_COLORS.length]
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${from}"/><stop offset="1" stop-color="${to}"/></linearGradient></defs><rect width="1600" height="900" fill="url(#g)"/><text x="800" y="465" font-family="sans-serif" font-size="40" fill="rgba(255,255,255,.85)" text-anchor="middle">${id} · 确认原型后生图</text></svg>`
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`
+}
+
+function withImageBlocks(raw: string): string {
+  const ids = [...new Set([...raw.matchAll(/\{\{([a-z0-9-]+)\}\}/gi)].map((m) => m[1]))]
+  let html = raw
+  ids.forEach((id, index) => {
+    const src = imageBlock(id, index)
+    html = html.replace(new RegExp(`url\\(\\s*\\{\\{${id}\\}\\}\\s*\\)`, 'gi'), `url("${src}")`).split(`{{${id}}}`).join(src)
+  })
+  return html
 }
 
 /** srcdoc 里 location.search 永远为空，换页带的 ?q= 只能由预览转交给页面脚本 */

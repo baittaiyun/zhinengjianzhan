@@ -369,6 +369,8 @@ export type ElectronAPI = {
     ping: (id: ModelSlotId) => Promise<IpcResult<string>>
     supply: () => Promise<IpcResult<ModelSupply>>
     recharge: (packId: number) => Promise<IpcResult<{ mode?: string; code_url?: string; amount?: string; credit?: string }>>
+    /** 余额变了就推一次；blocked 表示刚有一次调用因余额不足被拒 */
+    onSupply: (handler: (payload: { supply: ModelSupply; blocked: boolean }) => void) => () => void
   }
   workspace: {
     getPath: () => Promise<IpcResult<{ path: string }>>

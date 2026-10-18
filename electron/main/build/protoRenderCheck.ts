@@ -95,16 +95,77 @@ const OVERFLOW_JS = String.raw`(() => {
   return { width, view, culprits }
 })()`
 
-/** 375 宽整页比屏幕宽就返回撑宽的元素；不横滚或者没查成返回 null */
-export async function overflowAt375(html: string): Promise<OverflowHit | null> {
+/** 按这个宽度打开，整页比屏幕宽就返回撑宽的元素；不横滚或者没查成返回 null */
+export async function overflowAt(html: string, width: number): Promise<OverflowHit | null> {
   try {
-    const hit = await inPage(html, 375, (win) => win.webContents.executeJavaScript(OVERFLOW_JS, true) as Promise<OverflowHit>)
-    if (hit.view > 400) console.warn('[proto] 窄屏检查窗口宽度不对，跳过', hit.view)
-    return hit.view <= 400 && hit.width > hit.view + 1 && hit.culprits.length ? hit : null
+    const hit = await inPage(html, width, (win) => win.webContents.executeJavaScript(OVERFLOW_JS, true) as Promise<OverflowHit>)
+    if (Math.abs(hit.view - width) > 25) {
+      console.warn(`[proto] ${width} 宽检查窗口宽度不对，跳过`, hit.view)
+      return null
+    }
+    return hit.width > hit.view + 1 && hit.culprits.length ? hit : null
   } catch (error) {
-    console.warn('[proto] 窄屏检查没跑成', error instanceof Error ? error.message : String(error))
+    console.warn(`[proto] ${width} 宽检查没跑成`, error instanceof Error ? error.message : String(error))
     return null
   }
+}
+
+export function overflowAt375(html: string): Promise<OverflowHit | null> {
+  return overflowAt(html, 375)
+}
+
+export type SparseHit = { sel: string; block: string; width: number; height: number; content: number }
+
+const SPARSE_CONTENT = 100
+const SPARSE_GAP = 150
+
+const SPARSE_JS = String.raw`(() => {
+  const out = []
+  const tops = [...document.querySelectorAll('body section')].filter((el) => !el.parentElement.closest('section') && !el.closest('header,footer'))
+  for (const el of tops) {
+    const r = el.getBoundingClientRect()
+    if (!r.height || getComputedStyle(el).display === 'none') continue
+    let top = Infinity
+    let bottom = -Infinity
+    for (const child of el.querySelectorAll('*')) {
+      const cs = getComputedStyle(child)
+      if (cs.position === 'absolute' || cs.position === 'fixed' || cs.display === 'none' || cs.visibility === 'hidden') continue
+      if (child.children.length && !(child.textContent || '').trim() && !child.querySelector('img,svg,input,select,button,video,canvas')) continue
+      const cr = child.getBoundingClientRect()
+      if (!cr.width || !cr.height) continue
+      if (child.children.length && cr.height > r.height - 4) continue
+      top = Math.min(top, cr.top)
+      bottom = Math.max(bottom, cr.bottom)
+    }
+    if (top === Infinity) continue
+    const content = Math.round(bottom - top)
+    const block = el.getAttribute('data-block') || ''
+    const sel = block ? 'section[data-block="' + block + '"]' : el.id ? 'section#' + el.id : ''
+    if (!sel) continue
+    out.push({ sel, block, width: innerWidth, height: Math.round(r.height), content })
+  }
+  return out
+})()`
+
+/** 内容很矮、上下留白很大的顶层板块（多半是筛选条、标签条单独成了一块）；没查成返回空 */
+export async function sparseSections(html: string): Promise<SparseHit[]> {
+  const out: SparseHit[] = []
+  for (const width of [1280, 375]) {
+    try {
+      const rows = (await inPage(html, width, (win) => win.webContents.executeJavaScript(SPARSE_JS, true))) as SparseHit[]
+      for (const row of rows) {
+        if (row.content > SPARSE_CONTENT || row.height - row.content < SPARSE_GAP) continue
+        if (!out.some((hit) => hit.sel === row.sel)) out.push(row)
+      }
+    } catch (error) {
+      console.warn(`[proto] ${width} 宽留白检查没跑成`, error instanceof Error ? error.message : String(error))
+    }
+  }
+  return out
+}
+
+export function tightenSparseCss(hits: SparseHit[]): string {
+  return hits.map((hit) => `${hit.sel}{padding-top:24px!important;padding-bottom:24px!important;min-height:0!important;height:auto!important}`).join('')
 }
 
 const OP_JS = String.raw`(async (op) => {

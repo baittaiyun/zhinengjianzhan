@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
-import QRCode from 'qrcode'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import type { ModelSlotId, ModelSupply } from '../../../electron/preload/api'
 import FieldSelect from '@/components/model/FieldSelect.vue'
 import avatarNeed from '@/assets/roles/need.png'
@@ -160,6 +159,41 @@ function choiceOpts(id: ModelSlotId) {
   return list.map((item) => ({ id: `${item.provider}|${item.model}`, label: item.name ? `${item.model}（${item.name}）` : item.model }))
 }
 
+const pickProv = reactive<Record<ModelSlotId, string>>({ need: '', design: '', code: '', image: '' })
+
+function choiceRows(id: ModelSlotId) {
+  const s = supply.value
+  if (!s) return []
+  return s.choices?.[id] || (s.slots[id]?.model ? [{ ...s.slots[id]!, name: '' }] : [])
+}
+
+function platformProviders(id: ModelSlotId) {
+  const seen = new Map<string, ModelOpt>()
+  for (const item of choiceRows(id)) {
+    if (!seen.has(item.provider)) seen.set(item.provider, { id: item.provider, label: item.name || item.provider })
+  }
+  return [...seen.values()]
+}
+
+function platformModels(id: ModelSlotId) {
+  return choiceRows(id)
+    .filter((item) => item.provider === pickProv[id])
+    .map((item) => ({ id: `${item.provider}|${item.model}`, label: item.model }))
+}
+
+function syncPickProv(id: ModelSlotId) {
+  const own = picks[id].split('|')[0]
+  const list = platformProviders(id)
+  pickProv[id] = list.some((item) => item.id === own) ? own : list[0]?.id || ''
+}
+
+async function onPickProv(id: ModelSlotId) {
+  const first = platformModels(id)[0]
+  if (!first) return
+  picks[id] = first.id
+  await savePick(id)
+}
+
 async function savePick(id: ModelSlotId) {
   const [provider, ...rest] = picks[id].split('|')
   const model = rest.join('|')
@@ -167,7 +201,6 @@ async function savePick(id: ModelSlotId) {
   const title = cards.find((card) => card.id === id)?.title || ''
   pickNote.value = res.ok ? `${title}改用 ${model}` : res.message
 }
-const qr = ref('')
 const supplyNote = ref('')
 
 const balanceText = computed(() => {
@@ -182,13 +215,6 @@ const monthText = computed(() => {
   return s.unit === 'token' ? `${Math.round(Number(s.month) * s.tokenPerYuan).toLocaleString()} Token` : `${s.month} 元`
 })
 
-function packText(pack: ModelSupply['packs'][number]): string {
-  const s = supply.value
-  const got = s?.unit === 'token' ? `${Math.round(Number(pack.credit) * s.tokenPerYuan).toLocaleString()} Token` : `${pack.credit} 元`
-  if (s?.unit !== 'token' && pack.credit === pack.price) return `${pack.name}（${pack.price} 元）`
-  return `${pack.name}：付 ${pack.price} 元，到账 ${got}`
-}
-
 async function loadSupply() {
   const res = await window.electronAPI.model.supply()
   if (res.ok) {
@@ -199,22 +225,12 @@ async function loadSupply() {
   }
 }
 
-async function recharge(packId: number) {
-  busy.value = true
-  qr.value = ''
-  supplyNote.value = ''
-  const res = await window.electronAPI.model.recharge(packId)
-  busy.value = false
-  if (!res.ok) {
-    supplyNote.value = res.message
-    return
-  }
-  if (!res.data.code_url) {
-    supplyNote.value = '下单没有拿到付款码，请联系服务商'
-    return
-  }
-  qr.value = await QRCode.toDataURL(res.data.code_url, { margin: 1, width: 220 })
-}
+const offSupply = window.electronAPI.model.onSupply((payload) => {
+  supply.value = payload.supply
+})
+onUnmounted(offSupply)
+
+const supplyEmpty = computed(() => supply.value?.mode === 'platform' && Number(supply.value.balance) <= 0)
 
 onMounted(async () => {
   await loadSupply()
@@ -225,6 +241,7 @@ onMounted(async () => {
     slots[row.id].hasKey = row.hasKey
     picks[row.id] = row.model ? `${row.provider}|${row.model}` : ''
   }
+  for (const card of cards) syncPickProv(card.id)
 })
 
 async function saveOne(id: ModelSlotId) {
@@ -271,7 +288,8 @@ async function ping(id: ModelSlotId) {
     <div class="page-body thin-scroll">
     <div class="page-inner">
     <div class="page-gap" aria-hidden="true" />
-    <section v-if="supply?.mode === 'platform'" class="supply" data-tour="models-panel">
+    <template v-if="supply?.mode === 'platform'">
+    <section class="supply">
       <div class="supply-head">
         <div>
           <h3>模型由服务商提供</h3>
@@ -283,25 +301,35 @@ async function ping(id: ModelSlotId) {
           <span class="muted">本月已用 {{ monthText }}</span>
         </div>
       </div>
-      <div class="supply-models">
-        <div v-for="card in cards" :key="card.id" class="supply-pick">
-          <label>{{ card.title }}</label>
-          <FieldSelect v-if="choiceOpts(card.id).length" v-model="picks[card.id]" :options="choiceOpts(card.id)" :label="card.title" @change="savePick(card.id)" />
-          <span v-else class="muted">服务商还没提供</span>
-        </div>
-      </div>
-      <p v-if="pickNote" class="note pick-note">{{ pickNote }}</p>
-      <div class="supply-pay">
-        <button v-for="pack in supply.packs" :key="pack.id" type="button" class="btn btn-primary" :disabled="busy" @click="recharge(pack.id)">{{ packText(pack) }}</button>
-        <span v-if="!supply.packs.length" class="muted">服务商还没上架充值包</span>
-        <button type="button" class="btn" :disabled="busy" @click="loadSupply">刷新余额</button>
-      </div>
-      <div v-if="qr" class="supply-qr">
-        <img :src="qr" alt="微信扫码付款" />
-        <p class="muted">用微信扫码付款，付完点「刷新余额」。</p>
-      </div>
+      <p v-if="supplyEmpty" class="note low">余额已用完，AI 会暂停。请到 <router-link to="/plans">套餐</router-link> 页购买充值包。</p>
       <p v-if="supplyNote" class="note">{{ supplyNote }}</p>
     </section>
+    <div class="roles" data-tour="models-panel">
+      <article v-for="card in cards" :key="card.id" class="role" :class="{ on: choiceOpts(card.id).length }">
+        <div class="role-head">
+          <img class="avatar" :src="card.avatar" :alt="card.title" />
+          <div class="role-name">
+            <h3>{{ card.title }}</h3>
+            <p class="duty">{{ card.duty }}</p>
+          </div>
+          <span class="badge" :class="choiceOpts(card.id).length ? 'b-ok' : 'b-gray'">{{ choiceOpts(card.id).length ? '服务商提供' : '未提供' }}</span>
+        </div>
+        <template v-if="choiceOpts(card.id).length">
+          <div class="fld">
+            <label>提供商</label>
+            <FieldSelect v-model="pickProv[card.id]" :options="platformProviders(card.id)" label="提供商" @change="onPickProv(card.id)" />
+          </div>
+          <div class="fld">
+            <label>模型</label>
+            <FieldSelect v-model="picks[card.id]" :options="platformModels(card.id)" label="模型" @change="savePick(card.id)" />
+          </div>
+          <p class="note role-tip">不用填 Key，用量从余额里扣</p>
+        </template>
+        <p v-else class="note role-tip">服务商还没给这个角色配模型，请联系服务商</p>
+      </article>
+    </div>
+    <p v-if="pickNote" class="note pick-note">{{ pickNote }}</p>
+    </template>
     <template v-else>
     <div class="roles" data-tour="models-panel">
       <article v-for="card in cards" :key="card.id" class="role" :class="{ on: slots[card.id].hasKey }">
@@ -364,23 +392,18 @@ async function ping(id: ModelSlotId) {
 .role-head .badge{flex:0 0 auto;margin-top:2px;}
 .role :deep(.fld){margin-bottom:10px;}
 .test{width:100%;justify-content:center;margin-top:auto;}
-.supply{background:#fff;border:1px solid var(--line);border-radius:12px;padding:20px 22px;}
+.supply{background:#fff;border:1px solid var(--line);border-radius:12px;padding:20px 22px;margin-bottom:16px;}
+.role-tip{margin-top:auto;padding-top:6px;}
+.note.low{color:#D9363E;}
+.note.low a{color:inherit;font-weight:600;}
 .supply h3{margin:0 0 4px;font-size:16px;font-weight:700;}
 .supply-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;}
 .supply-bal{display:flex;flex-direction:column;align-items:flex-end;gap:2px;}
 .supply-bal strong{font-size:22px;}
-.supply-models{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px 16px;margin:16px 0 0;font-size:13px;color:var(--sub);}
-.supply-pick{min-width:0;}
-.supply-pick label{display:block;margin-bottom:6px;}
 .pick-note{margin-top:8px;}
-.supply-pay{margin-top:16px;}
-.supply-pay{display:flex;flex-wrap:wrap;gap:10px;}
-.supply-qr{margin-top:16px;}
-.supply-qr img{width:220px;height:220px;border:1px solid var(--line2);border-radius:8px;}
 .note{margin:8px 0 0;font-size:12px;line-height:1.5;color:var(--muted);}
 @media (max-width: 1100px){
   .page-gap{padding-right:0;}
   .roles{grid-template-columns:repeat(2,minmax(0,1fr));}
-  .supply-models{grid-template-columns:repeat(2,minmax(0,1fr));}
 }
 </style>

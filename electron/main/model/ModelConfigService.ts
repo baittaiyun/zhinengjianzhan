@@ -2,6 +2,7 @@ import { safeStorage } from 'electron'
 import { accountDir, accountFile } from '../auth/userScope'
 import { readVaultText, writeVaultText } from '../auth/VaultService'
 import { deskLink } from '../auth/AuthService'
+import { getMainWindow } from '../win'
 
 export type ChatProviderId = 'deepseek' | 'qwen' | 'doubao' | 'zhipu' | 'kimi' | 'minimax' | 'siliconflow'
 export type ImageProviderId = 'seedream' | 'jimeng' | 'qwen-image' | 'siliconflow-image'
@@ -289,7 +290,31 @@ export async function refreshSupply(): Promise<ModelSupply> {
   }
   const data = await deskCall('/api/jz/ai/wallet', null)
   supply = data.mode === 'platform' ? { ...BYOK, ...(data as Partial<ModelSupply>), mode: 'platform' } : BYOK
+  pushSupply(false)
   return supply
+}
+
+function pushSupply(blocked: boolean): void {
+  const win = getMainWindow()
+  if (win && !win.isDestroyed()) win.webContents.send('jz:model:supplyChanged', { supply, blocked })
+}
+
+let supplyTimer: ReturnType<typeof setTimeout> | null = null
+let supplyBlocked = false
+
+/** 平台供应：每次 AI 调用返回后重读余额，连着调用时合并成一次 */
+export function afterPlatformCall(url: string, status: number): void {
+  if (supply.mode !== 'platform' || !url.includes('/api/jz/ai/')) return
+  if (status === 402) supplyBlocked = true
+  if (supplyTimer) clearTimeout(supplyTimer)
+  supplyTimer = setTimeout(() => {
+    supplyTimer = null
+    const blocked = supplyBlocked
+    supplyBlocked = false
+    void refreshSupply()
+      .then(() => blocked && pushSupply(true))
+      .catch(() => blocked && pushSupply(true))
+  }, 800)
 }
 
 export function currentSupply(): ModelSupply {

@@ -99,6 +99,7 @@ type SessionFile = {
   selectedPaletteId?: string
   prototypeHtml?: string
   prototypePages?: PrototypePageRecord[]
+  protoImages?: ProtoImagePrompt[]
   localSite?: LocalSiteRecord | null
   devProgress?: DevProgress
   devPlan?: DevPlan | null
@@ -674,6 +675,23 @@ export function writePrototypePages(pages: PrototypePageRecord[]): PrototypePage
   file.prototypePages = normalizePageLinks(rows, file.prototypePages || [])
   save(file)
   return file.prototypePages
+}
+
+export type ProtoImagePrompt = { id: string; prompt: string }
+
+export function readProtoImages(): ProtoImagePrompt[] {
+  return load().protoImages || []
+}
+
+/** 原型阶段只记下图片描述，确认原型后统一生图时再用 */
+export function rememberProtoImages(rows: ProtoImagePrompt[]): void {
+  const fresh = rows.filter((row) => row.id && row.prompt)
+  if (!fresh.length) return
+  const file = load()
+  const map = new Map((file.protoImages || []).map((row) => [row.id, row]))
+  for (const row of fresh) map.set(row.id, { id: row.id, prompt: row.prompt })
+  file.protoImages = [...map.values()]
+  save(file)
 }
 
 export function upsertPrototypePage(name: string, html: string): PrototypePageRecord[] {
