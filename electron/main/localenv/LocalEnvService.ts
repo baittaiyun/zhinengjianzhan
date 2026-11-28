@@ -115,11 +115,11 @@ export async function detectForUi(force = false): Promise<UiEnvDetectResult> {
 export async function selectEnv(uiId: UiEnvId): Promise<UiEnvDetectResult> {
   const coreId = uiToCore(uiId)
   if (!coreId) throw new Error('FlyEnv 尚未接入检测，请手动安装后重新检测')
-  const snapshot = await detectEnvironments(true)
+  const snapshot = await detectEnvironments(false)
   const item = snapshot.items.find((row) => row.id === coreId)
   if (!item?.installed) throw new Error(`${item?.name || '该环境'}尚未安装`)
   pickEnv(coreId)
-  return detectForUi(true)
+  return detectForUi(false)
 }
 
 export function getInstallUrl(uiId: UiEnvId): string {

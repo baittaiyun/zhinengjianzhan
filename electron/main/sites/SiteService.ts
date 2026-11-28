@@ -4,6 +4,7 @@ import { readVaultText, writeVaultText } from '../auth/VaultService'
 import {
   createSiteSession,
   openSiteSession,
+  openSiteSessionAsync,
   peekSiteSession,
   removeSiteSession,
   type BuildPhase
@@ -183,10 +184,9 @@ export const SiteService = {
     return toCard(record)
   },
 
-  open(id: string): StubSite | null {
-    const site = this.get(id)
-    if (!site) return null
-    openSiteSession(id)
+  async open(id: string): Promise<StubSite | null> {
+    if (!loadIndex().items.some((item) => item.id === id)) return null
+    await openSiteSessionAsync(id)
     bumpRecord(id)
     return this.get(id)
   },
@@ -210,7 +210,7 @@ export const SiteService = {
     return this.get(target)
   },
 
-  openCurrent(): StubSite | null {
+  async openCurrent(): Promise<StubSite | null> {
     const file = loadIndex()
     if (file.currentId && file.items.some((item) => item.id === file.currentId)) {
       return this.open(file.currentId)

@@ -98,7 +98,7 @@ function findPhp(installPath: string): string {
 }
 
 async function currentEnv(): Promise<{ id: CoreEnvId; name: string; installPath: string } | null> {
-  const snap = await detectEnvironments(true)
+  const snap = await detectEnvironments(false)
   const item =
     snap.items.find((row) => row.selected && row.installed && row.installPath) ||
     snap.items.find((row) => row.installed && row.installPath)

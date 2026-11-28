@@ -83,8 +83,11 @@ export function parsePalettesFromText(raw: string): ChatPalette[] | undefined {
   return sets.length ? sets : undefined
 }
 
+/** 用户明确在说颜色这件事才算要配色；「栏目重新排」「再来一个案例页」不算 */
 export function userAskedPalettes(userText: string): boolean {
-  return /重新|从新|换一套|换套|重做|再来|配色|出.*套/.test(userText.replace(/\s/g, ''))
+  const compact = userText.replace(/\s/g, '')
+  if (!/配色|颜色|色系|色块|主色|色号/.test(compact)) return false
+  return /重新|从新|换|重做|再来|再出|出.{0,3}套|不喜欢|不要这/.test(compact)
 }
 
 export function needsPaletteResubmit(userText: string, answer: string, palettes?: ChatPalette[]): boolean {
@@ -107,19 +110,8 @@ export function applyChatExtras(message: ChatMsg, data: Record<string, unknown> 
   )
 }
 
-export function isStyleAsk(text: string): boolean {
-  const compact = text.replace(/\s/g, '')
-  return compact.includes('干净专业') && compact.includes('科技深色') && compact.includes('商务简约') && compact.includes('活力现代')
-}
-
 export function attachFixedStylePalettes(message: ChatMsg): void {
   message.palettes = withPaletteIds(message.id || 'm0', styleOfferPalettes())
-}
-
-export function shouldForceStylePalettes(panel: NeedPanelState, message: ChatMsg, userText: string): boolean {
-  if (panel.styleId) return false
-  if (userAskedPalettes(userText)) return false
-  return isStyleAsk(message.text || '')
 }
 
 export function latestDisplayedPalettes(history: ChatMsg[]): ChatPalette[] {

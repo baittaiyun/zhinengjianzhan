@@ -193,6 +193,12 @@ export function writeVaultText(file: string, text: string): void {
   writeVaultBuffer(file, Buffer.from(text, 'utf-8'))
 }
 
+/** 给存档拆页用的副本。调用方不得打印。 */
+export function vaultDataKey(): Buffer | null {
+  if (!dataKey || !unlocked()) return null
+  return Buffer.from(dataKey)
+}
+
 export function appendVaultText(file: string, text: string): void {
   const prev = readVaultText(file) || ''
   writeVaultText(file, prev + text)

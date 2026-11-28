@@ -346,6 +346,17 @@ function supplied(slot: ModelSlotId, path: string, officialUrl: (provider: strin
   }
 }
 
+/** 本机模型配置里 DeepSeek 的密钥。平台代管密钥时这里拿不到。 */
+export function readDeepSeekKey(): string {
+  const file = load()
+  for (const id of SLOT_ORDER) {
+    if (file[id].provider !== 'deepseek') continue
+    const key = decryptKey(file[id].keyEnc)
+    if (key) return key
+  }
+  return ''
+}
+
 export function readChatCredential(slot: 'need' | 'design' | 'code'): { url: string; model: string; apiKey: string } {
   if (supply.mode === 'platform') {
     const got = supplied(slot, `/api/jz/ai/chat?slot=${slot}`, (id) => CHAT_PROVIDERS.find((item) => item.id === id)?.chatUrl)

@@ -12,7 +12,7 @@ export async function upgradeSnapshot(refresh = false): Promise<UpgradeSnapshot>
 
 export async function upgradeGate(): Promise<UpgradeGate> {
   const res = await api().gate()
-  if (!res.ok) return { force: false }
+  if (!res.ok) return { force: false, blocked: '' }
   return res.data
 }
 

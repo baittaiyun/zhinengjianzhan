@@ -7,6 +7,7 @@ import { siteCapForPlan } from '../../../src/shared/plan-quota'
 import { isTrialEnded } from '../../../src/shared/trial'
 import { accountDir, accountFile } from './userScope'
 import { lock, readVaultText, restore, unlock, writeVaultText } from './VaultService'
+import { currentVersion } from '../upgrade/version'
 
 /** 登录先问柏态云归属，再进对应站点。头像和昵称写在本机。 */
 
@@ -65,6 +66,7 @@ async function callApi(url: string, body: Record<string, string> | null, token =
     method: body ? 'POST' : 'GET',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
+      'Jz-App-Version': currentVersion(),
       ...(token ? { 'Jz-Token': token } : {})
     },
     body: body ? new URLSearchParams(body).toString() : undefined
@@ -77,6 +79,20 @@ async function callApi(url: string, body: Record<string, string> | null, token =
 function limitText(limit: number | null | undefined): string {
   if (limit === null || limit === undefined) return ''
   return String(limit)
+}
+
+/** 检查更新时带给柏态云的套餐凭证，平台验签后认出是谁、记下版本。没登录返回空。 */
+export function upgradeTicket(): Record<string, string> {
+  recall()
+  if (!session?.sign || !session.issued) return {}
+  return {
+    phone: session.phone,
+    expire_at: String(session.expireAt || 0),
+    issued: String(session.issued),
+    plan_name: session.plan,
+    site_limit: limitText(session.siteLimit),
+    sign: session.sign
+  }
 }
 
 function formatExpire(expireAt: number, name: string): string {
@@ -235,6 +251,19 @@ export const AuthService = {
     if ('avatar' in saved) session.avatar = saved.avatar ?? null
     remember()
     return session
+  },
+  /** 代理后台改过套餐后，不用重新登录也能拿到新套餐。 */
+  async refreshPlan(): Promise<StubUser | null> {
+    recall()
+    if (!desk || !session) return session
+    const link = desk
+    const phone = session.phone
+    const data = await callApi(link.api + '/api/jz/auth/me', null, link.token)
+    if (!session || desk !== link || session.phone !== phone) return session
+    const next = asUser(data, phone)
+    session = { ...next, name: session.name, avatar: session.avatar }
+    remember()
+    return { ...session }
   },
   async plans() {
     recall()

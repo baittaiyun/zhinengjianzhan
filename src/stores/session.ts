@@ -12,6 +12,12 @@ export const useSessionStore = defineStore('session', () => {
     ready.value = true
   }
 
+  async function refreshPlan(): Promise<void> {
+    if (!user.value) return
+    const next = await authApi.refreshPlan()
+    if (next && user.value?.phone === next.phone) user.value = next
+  }
+
   async function login(phone: string, password: string): Promise<void> {
     user.value = await authApi.login(phone, password)
   }
@@ -26,5 +32,5 @@ export const useSessionStore = defineStore('session', () => {
     if (next) user.value = next
   }
 
-  return { user, ready, refresh, login, logout, updateProfile }
+  return { user, ready, refresh, refreshPlan, login, logout, updateProfile }
 })

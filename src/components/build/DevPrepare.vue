@@ -14,7 +14,7 @@ async function check() {
   error.value = ''
   missing.value = false
   try {
-    const result = await localenvApi.detect(true)
+    const result = await localenvApi.detect(false)
     const ready = result.items.some((item) => item.status === 'ready')
     if (ready) {
       emit('ready')

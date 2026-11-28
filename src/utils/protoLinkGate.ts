@@ -1,10 +1,10 @@
-import { ENGLISH_PAGE_FILE, englishPageFile, navFileByName, type ProtoNavPage } from './protoNav'
+import { ENGLISH_PAGE_FILE, englishPageFile, navFileByName, parentPageName, type ProtoNavPage } from './protoNav'
 import { blockSpans, markProblems } from './protoMarks'
 import { emojiReasons } from './protoAccept'
 import { auditPrototypeBreadcrumbs, breadcrumbGateReasons, type BreadcrumbPage } from './protoBreadcrumbGate'
 
 export { breadcrumbGateReasons }
-export { crumbSpan, fixBreadcrumbLinks } from './protoBreadcrumbGate'
+export { crumbSpan, fixBreadcrumbLinks, stripListBreadcrumb } from './protoBreadcrumbGate'
 
 export type { BreadcrumbPage }
 export { ENGLISH_PAGE_FILE, englishPageFile }
@@ -34,19 +34,12 @@ function isDetailPage(page: BreadcrumbPage): boolean {
 }
 
 function detailForList(listName: string, panelPages: BreadcrumbPage[]): BreadcrumbPage | undefined {
-  const exact = panelPages.find((p) => p.name === `${listName}详情`)
-  if (exact) return exact
-  return panelPages.find((p) => isDetailPage(p) && p.name.replace(/详情$/, '') === listName)
+  const candidates = panelPages.filter(page => isDetailPage(page) && parentPageName(page.name, panelPages) === listName)
+  return candidates.length === 1 ? candidates[0] : undefined
 }
 
 function listForDetail(detailName: string, panelPages: BreadcrumbPage[]): string {
-  const short = detailName.replace(/详情$/, '').trim()
-  if (panelPages.some((p) => p.name === short && isListPage(p))) return short
-  if (/案例/.test(detailName)) {
-    const list = panelPages.find((p) => p.name === '客户案例' || (p.name.includes('案例') && !isDetailPage(p)))
-    if (list) return list.name
-  }
-  return short
+  return parentPageName(detailName, panelPages)
 }
 
 function hrefsOf(html: string): string[] {
@@ -81,11 +74,23 @@ export function detailFiles(panelPages: BreadcrumbPage[], routePages: FilePage[]
   for (const spec of panelPages) {
     if (!isDetailPage(spec)) continue
     const listName = listForDetail(spec.name, panelPages)
+    if (!listName) continue
     const listFile = routePages.find((p) => p.name === listName)?.file || nav.get(listName) || ''
-    const file = englishPageFile(detailFileFor(listFile))
+    const own = englishPageFile(routePages.find(page => page.name === spec.name)?.file || '')
+    const file = own || englishPageFile(detailFileFor(listFile))
     if (file) out.set(spec.name, file)
   }
-  return out
+  const counts = new Map<string, number>()
+  for (const file of out.values()) counts.set(file, (counts.get(file) || 0) + 1)
+  return new Map([...out].filter(([, file]) => counts.get(file) === 1))
+}
+
+export function prototypePageFile(page: FilePage, panelPages: BreadcrumbPage[], routePages: FilePage[]): string {
+  if (page.name === '首页') return 'index.html'
+  const fromNav = englishPageFile(navFileByName(routePages).get(page.name.trim()) || '')
+  if (fromNav && fromNav !== 'index.html') return fromNav
+  const existing = englishPageFile(routePages.find(row => row.name === page.name)?.file || '')
+  return existing || englishPageFile(page.file || '') || detailFiles(panelPages, routePages).get(page.name) || englishPageFile('', page.name)
 }
 
 /** 站内已有或会有的页面文件：顶栏里的栏目、各详情页、已交付的页 */

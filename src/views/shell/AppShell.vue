@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onMounted, watch } from 'vue'
+import { nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import AppNav from '@/components/shell/AppNav.vue'
 import TrialEndedMask from '@/components/shell/TrialEndedMask.vue'
@@ -32,10 +32,26 @@ async function onTourDone() {
   if (current) await tour.complete(current)
 }
 
+let planReadAt = 0
+
+function refreshPlan(force = false) {
+  if (!force && Date.now() - planReadAt < 30_000) return
+  planReadAt = Date.now()
+  void session.refreshPlan()
+}
+
+function onFocus() {
+  refreshPlan()
+}
+
 onMounted(async () => {
+  refreshPlan(true)
+  window.addEventListener('focus', onFocus)
   await tour.refresh(phone())
   await tryStartTour()
 })
+
+onUnmounted(() => window.removeEventListener('focus', onFocus))
 
 watch(
   [() => route.path, installSplashOpen, () => session.user?.phone],
@@ -55,7 +71,11 @@ watch(
     <div class="app-main">
       <div class="main-drag" aria-hidden="true" />
       <div class="main-body thin-scroll">
-        <router-view />
+        <router-view v-slot="{ Component }">
+          <keep-alive include="BuildView">
+            <component :is="Component" />
+          </keep-alive>
+        </router-view>
       </div>
       <TrialEndedMask />
     </div>

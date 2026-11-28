@@ -24,6 +24,7 @@ async function checkUpdate(refresh: boolean) {
     const snap = await upgradeSnapshot(true)
     hasUpdate.value = Boolean(snap.latest?.newer && !snap.latest.withdrawn)
     checkedAt = Date.now()
+    if (snap.blocked) openUpgradeDialog()
   } catch {
     /* 连不上时保持上一次的结果，避免菜单闪一下就没了 */
   } finally {

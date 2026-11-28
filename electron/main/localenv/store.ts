@@ -6,6 +6,8 @@ import type { CoreEnvId } from './types'
 type EnvStore = {
   selectedId: CoreEnvId | null
   paths: Partial<Record<CoreEnvId, string>>
+  /** 已经全盘扫过一次的时间。有这个值就不再自动扫盘。 */
+  scannedAt?: string
 }
 
 function storePath(): string {
@@ -26,7 +28,11 @@ export function loadEnvStore(): EnvStore {
   try {
     const raw = JSON.parse(fs.readFileSync(legacy ? legacyPath() : storePath(), 'utf-8')) as Partial<EnvStore>
     const selectedId = raw.selectedId === 'bt' || raw.selectedId === 'xp' ? raw.selectedId : null
-    const store = { selectedId, paths: raw.paths && typeof raw.paths === 'object' ? raw.paths : {} }
+    const store: EnvStore = {
+      selectedId,
+      paths: raw.paths && typeof raw.paths === 'object' ? raw.paths : {},
+      scannedAt: typeof raw.scannedAt === 'string' && raw.scannedAt ? raw.scannedAt : undefined
+    }
     if (legacy) saveEnvStore(store)
     return store
   } catch {
@@ -57,5 +63,27 @@ export function getStoredEnvPath(id: CoreEnvId): string | null {
 export function setStoredEnvPath(id: CoreEnvId, dir: string): void {
   const cur = loadEnvStore()
   cur.paths[id] = dir
+  saveEnvStore(cur)
+}
+
+export function clearStoredEnvPath(id: CoreEnvId): void {
+  const cur = loadEnvStore()
+  delete cur.paths[id]
+  saveEnvStore(cur)
+}
+
+export function getScannedAt(): string | null {
+  return loadEnvStore().scannedAt || null
+}
+
+export function markScanned(): void {
+  const cur = loadEnvStore()
+  cur.scannedAt = new Date().toISOString()
+  saveEnvStore(cur)
+}
+
+export function clearScanned(): void {
+  const cur = loadEnvStore()
+  delete cur.scannedAt
   saveEnvStore(cur)
 }

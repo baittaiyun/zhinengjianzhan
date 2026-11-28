@@ -87,7 +87,7 @@ export function stageMemory(phase: 'need' | 'proto' | 'dev' = 'proto'): string {
     const qrState = panel.wechatMode === 'client' ? '用户在需求面板传了真码' : panel.wechatMode === 'placeholder' ? '用程序的占位码（扫不出来，开发后在后台换真码）' : panel.wechatMode === 'none' ? '用户选了不要微信' : '还没选'
     lines.push(`微信二维码：${qrState}；微信号：${panel.wechat || '没填'}。要换二维码，请用户在需求面板「微信客服」里传，不要自己画。`)
     lines.push(
-      `右下角按钮（程序按实际页面查的）：返回顶部和进场动效 ${withKit}/${saved.length} 页有；微信客服按钮${wantWechat(panel) ? '已开' : '没开'}，${withWx}/${saved.length} 页有。`
+      `右下角按钮（程序按实际页面查的）：返回顶部 ${withKit}/${saved.length} 页有；微信客服按钮${wantWechat(panel) ? '已开' : '没开'}，${withWx}/${saved.length} 页有。`
     )
 
     if (!devStarted) {
@@ -108,9 +108,9 @@ export function stageMemory(phase: 'need' | 'proto' | 'dev' = 'proto'): string {
         if (tpls.length) {
           const devKit = tpls.filter((html) => html.includes('<!--jz-float-->')).length
           const devWx = tpls.filter((html) => html.includes('class="jz-wx"')).length
-          lines.push(`开发模板（程序按站点文件查的）：返回顶部和进场动效 ${devKit}/${tpls.length} 页有；微信客服按钮 ${devWx}/${tpls.length} 页有。`)
+          lines.push(`开发模板（程序按站点文件查的）：返回顶部 ${devKit}/${tpls.length} 页有；微信客服按钮 ${devWx}/${tpls.length} 页有。`)
           const behind: string[] = []
-          if (withKit > 0 && devKit < tpls.length) behind.push(`原型有返回顶部和进场动效，开发模板只有 ${devKit}/${tpls.length} 页有`)
+          if (withKit > 0 && devKit < tpls.length) behind.push(`原型有返回顶部，开发模板只有 ${devKit}/${tpls.length} 页有`)
           if (withWx > 0 && devWx < tpls.length) behind.push(`原型有微信客服按钮，开发模板只有 ${devWx}/${tpls.length} 页有`)
           if (withWx === 0 && devWx > 0) behind.push(`原型已去掉微信客服，开发模板还有 ${devWx} 页带着`)
           if (behind.length) {
@@ -153,8 +153,8 @@ export function stageMemory(phase: 'need' | 'proto' | 'dev' = 'proto'): string {
     const risks = [
       '顶栏、页脚和公共样式是所有页共用的，只改一页会跟其他页对不上；动这几处要先说明会影响全站。',
       phase === 'need'
-        ? '右下角返回顶部、微信客服按钮和进场动效由程序统一加。微信号和二维码请用户在右侧「补充信息 → 微信客服」里填和传，也可以把二维码截图直接贴进对话框；不要自己画二维码。'
-        : '右下角返回顶部、微信客服按钮和进场动效由程序统一加，不要答应用户去手写或重画。加没加上，只按上面「右下角按钮」那一行说，不许说已经加好。用户要加或去掉微信客服，请他在对话里直接说「加上微信客服」或「去掉微信客服」，程序会马上改全站。'
+        ? '右下角返回顶部和微信客服按钮由程序统一加。自写块打开就要看得见，不要先藏起来。微信号和二维码请用户在右侧「补充信息 → 微信客服」里填和传，也可以把二维码截图直接贴进对话框；不要自己画二维码。'
+        : '右下角返回顶部和微信客服按钮由程序统一加，不要答应用户去手写或重画。自写块打开就要看得见。加没加上，只按上面「右下角按钮」那一行说，不许说已经加好。用户要加或去掉微信客服，请他在对话里直接说「加上微信客服」或「去掉微信客服」，程序会马上改全站。'
     ]
     if (phase === 'need' && saved.length) {
       risks.push('原型已经画了：已画好的页不会因为改需求自动重画。加页面要到原型阶段补画；删页面、改栏目名、改风格或配色，已画的页要用户到原型阶段改稿或重画。改之前先告诉用户会影响哪几页。')

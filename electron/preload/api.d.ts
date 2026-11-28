@@ -91,6 +91,15 @@ export type LocalSiteStatus = {
   files: string[]
 }
 
+export type ScaffoldState = {
+  cms: string
+  css: string
+  analytics: string
+  analyticsToken: string
+  seo: Record<string, boolean>
+  geo: Record<string, boolean>
+}
+
 export type NeedPanelState = {
   brand: string
   industry: string
@@ -111,6 +120,13 @@ export type NeedPanelState = {
   wechat: string
   wechatQr: string
   wechatMode: '' | 'client' | 'placeholder' | 'none'
+  phone?: string
+  address?: string
+  hours?: string
+  email?: string
+  icp?: string
+  logo?: string
+  scaffold?: ScaffoldState | null
   must: string[]
   mustNot: string[]
 }
@@ -261,12 +277,13 @@ export type CloudflarePreviewConfig = {
   updatedAt: string | null
 }
 
-export type ProtoPageWork = { name: string; state: 'wait' | 'writing' | 'shown' }
+export type ProtoPageWork = { name: string; state: 'wait' | 'writing' | 'shown' | 'stale' }
 export type ProtoImageWork = { page: string; done: number; total: number; state: 'wait' | 'drawing' | 'done' }
 export type ProtoWork = {
   pages: ProtoPageWork[]
   images: ProtoImageWork[]
   coding: boolean
+  step?: string
   page?: { name: string; html: string }
 }
 
@@ -304,6 +321,7 @@ export type ElectronAPI = {
     buy: (planId: number) => Promise<IpcResult<{ mode: string; code_url?: string; plan?: { name: string; price: number } }>>
     logout: () => Promise<IpcOk<boolean>>
     session: () => Promise<IpcOk<StubUser | null>>
+    refresh: () => Promise<IpcOk<StubUser | null>>
     updateProfile: (payload: ProfileUpdate) => Promise<IpcOk<StubUser | null>>
   }
   sites: {
@@ -333,11 +351,15 @@ export type ElectronAPI = {
     savePanel: (panel: NeedPanelState) => Promise<IpcOk<NeedPanelState>>
     wechatQr: () => Promise<IpcOk<string>>
     saveWechatQr: (data: string, chat?: boolean) => Promise<IpcResult<{ panel: NeedPanelState; src: string; messages?: ChatMsg[] }>>
+    logo: () => Promise<IpcOk<string>>
+    saveLogo: (data: string, chat?: boolean) => Promise<IpcResult<{ panel: NeedPanelState; src: string; messages?: ChatMsg[] }>>
     chat: (payload: { phase: 'need' | 'proto' | 'dev'; text: string; files?: { name: string; data: string }[] }) => Promise<IpcResult<{ message: ChatMsg; panel: NeedPanelState }>>
     startProto: () => Promise<IpcResult<{ panel: NeedPanelState; html: string }>>
     repairProto: () => Promise<IpcResult<{ panel: NeedPanelState; html: string }>>
     prototypeHtml: () => Promise<IpcOk<string>>
     prototypePages: () => Promise<IpcOk<{ name: string; html: string; file?: string }[]>>
+    previewDocument: (html: string) => Promise<IpcOk<string>>
+    publishPreview: (html: string) => Promise<IpcOk<string>>
     savePrototypePage: (payload: {
       name: string
       html: string

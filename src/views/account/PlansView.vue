@@ -87,6 +87,7 @@ onUnmounted(offSupply)
 
 onMounted(async () => {
   void loadSupply()
+  void session.refreshPlan()
   const res = await window.electronAPI.auth.plans()
   if (!res.ok) {
     hint.value = res.message

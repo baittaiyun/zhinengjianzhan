@@ -92,6 +92,18 @@ export const INDUSTRY_GROUPS: IndustryGroup[] = [
       "房屋建筑工程",
       "市政 / 路桥 / 隧道",
       "装饰装修",
+      "家装设计",
+      "工装 / 公装设计",
+      "酒店设计",
+      "餐饮空间设计",
+      "办公空间设计",
+      "商业空间设计",
+      "软装设计",
+      "别墅 / 大宅设计",
+      "样板间 / 售楼处设计",
+      "医疗空间设计",
+      "展厅 / 展示空间设计",
+      "旧房改造 / 翻新",
       "门窗 / 纱窗定制",
       "防水补漏",
       "钢结构 / 幕墙",
@@ -560,3 +572,34 @@ export const INDUSTRY_GROUPS: IndustryGroup[] = [
     ]
   }
 ]
+
+const INDUSTRY_NAMES = INDUSTRY_GROUPS.flatMap((group) => group.items)
+
+/** 原话里出现的清单名，取最长的一条。对不上就保留原话。 */
+export function matchIndustryName(spoken: string): string {
+  const text = spoken.trim()
+  if (!text) return ''
+  if (INDUSTRY_NAMES.includes(text)) return text
+  const contained = INDUSTRY_NAMES.filter((name) => text.includes(name))
+  if (!contained.length) return text
+  contained.sort((a, b) => b.length - a.length)
+  return contained[0]
+}
+
+/** 下拉搜索。烟酒店不因名字里夹着「酒店」被搜出来。 */
+export function industryItemMatches(name: string, query: string): boolean {
+  const q = query.trim().toLowerCase()
+  if (!q) return true
+  const n = name.toLowerCase()
+  if (!n.includes(q)) return false
+  if (n === '烟酒店' && q === '酒店') return false
+  return true
+}
+
+export function industryMatchRank(name: string, query: string): number {
+  const q = query.trim().toLowerCase()
+  const n = name.toLowerCase()
+  if (n === q) return 3
+  if (n.startsWith(q)) return 2
+  return 1
+}

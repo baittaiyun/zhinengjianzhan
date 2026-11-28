@@ -6,7 +6,7 @@ import os from 'os'
 import path from 'path'
 import { promisify } from 'util'
 import { app } from 'electron'
-import type { CoreEnvId, EnvDrive, EnvDriveInfo, EnvInstallProgress } from './types'
+import { ENV_DRIVES, type CoreEnvId, type EnvDrive, type EnvDriveInfo, type EnvInstallProgress } from './types'
 import { setStoredEnvPath } from './store'
 import { invalidateEnvDetect } from './detect'
 
@@ -65,7 +65,7 @@ function formatFree(bytes: number): string {
 }
 
 export function listInstallDrives(): EnvDriveInfo[] {
-  const letters: EnvDrive[] = ['C', 'D', 'E']
+  const letters: EnvDrive[] = ENV_DRIVES
   return letters.map((letter) => {
     const root = `${letter}:\\`
     let ready = false

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+defineOptions({ name: 'BuildView' })
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { BuildPhase, DevMode, DevWork, NeedPanelState, ProtoWork } from '../../../electron/preload/api'

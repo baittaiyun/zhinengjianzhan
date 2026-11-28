@@ -15,6 +15,11 @@ export async function session(): Promise<StubUser | null> {
   return res.data
 }
 
+export async function refreshPlan(): Promise<StubUser | null> {
+  const res = await window.electronAPI.auth.refresh()
+  return res.data
+}
+
 export async function updateProfile(payload: ProfileUpdate): Promise<StubUser | null> {
   const res = await window.electronAPI.auth.updateProfile(payload)
   return res.data

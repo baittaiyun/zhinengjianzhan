@@ -5,33 +5,23 @@ import http from 'http'
 import https from 'https'
 import path from 'path'
 import { app } from 'electron'
-import { platformOrigin } from '../auth/AuthService'
+import { platformOrigin, upgradeTicket } from '../auth/AuthService'
+import { currentVersion } from './version'
 import { asCard, emptyUpgrade, type UpgradeProgress, type UpgradeSnapshot } from '../../../src/shared/upgrade'
 
 let cache: { at: number; snap: UpgradeSnapshot } | null = null
-
-function currentVersion(): string {
-  const files = [path.join(app.getAppPath(), 'version.json'), path.join(process.cwd(), 'version.json')]
-  for (const file of files) {
-    try {
-      const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as { version?: string }
-      if (raw.version && /^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(raw.version)) return raw.version
-    } catch {
-      /* 下一处 */
-    }
-  }
-  return /^\d+\.\d+\.\d+$/.test(app.getVersion()) ? app.getVersion() : '0.0.0'
-}
 
 async function load(): Promise<UpgradeSnapshot> {
   const current = currentVersion()
   const packaged = app.isPackaged
   const base = emptyUpgrade(current, packaged)
   try {
-    const json = await postJson(platformOrigin() + '/api/jz/release/desktop', { version: current })
+    const json = await postJson(platformOrigin() + '/api/jz/release/desktop', { version: current, ...upgradeTicket() })
     const data = json.data && typeof json.data === 'object' ? (json.data as Record<string, unknown>) : {}
     return {
       ...base,
+      message: '',
+      blocked: String(data.blocked || ''),
       latest: asCard(data.latest),
       history: Array.isArray(data.history) ? data.history.map(asCard).filter((row): row is NonNullable<typeof row> => row !== null) : []
     }
@@ -47,10 +37,13 @@ export async function snapshot(refresh = false): Promise<UpgradeSnapshot> {
   return snap
 }
 
-export async function gate(): Promise<{ force: boolean }> {
+export async function gate(): Promise<{ force: boolean; blocked: string }> {
   const snap = await snapshot(false)
   const latest = snap.latest
-  return { force: snap.packaged && Boolean(latest && latest.newer && latest.force && !latest.withdrawn) }
+  return {
+    force: snap.packaged && Boolean(latest && latest.newer && latest.force && !latest.withdrawn),
+    blocked: snap.blocked
+  }
 }
 
 export async function install(id: number, onProgress: (progress: UpgradeProgress) => void): Promise<void> {
@@ -73,7 +66,7 @@ export async function install(id: number, onProgress: (progress: UpgradeProgress
     })
   }
   if (latest.url) await getFile(latest.url, dest, onBytes)
-  else await postFile(platformOrigin() + '/api/jz/release/fetch', { product: 'desktop', id: String(latest.id) }, dest, onBytes)
+  else await postFile(platformOrigin() + '/api/jz/release/fetch', { product: 'desktop', id: String(latest.id), ...upgradeTicket() }, dest, onBytes)
   onProgress({ percent: 92, message: '正在核对安装包…' })
   const hash = await sha256(dest)
   if (hash !== latest.sha256) {

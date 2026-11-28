@@ -30,6 +30,9 @@ export type EnvInstallProgress = {
 
 export type EnvDrive = 'C' | 'D' | 'E'
 
+/** 安装/探测只看这几个盘，不全盘扫 */
+export const ENV_DRIVES: EnvDrive[] = ['C', 'D', 'E']
+
 export type EnvDriveInfo = {
   letter: EnvDrive
   root: string

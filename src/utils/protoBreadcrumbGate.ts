@@ -1,12 +1,23 @@
-import { navFileByName, type ProtoNavPage } from './protoNav'
+import { navFileByName, parentPageName, type ProtoNavPage } from './protoNav'
 
 export type BreadcrumbPage = { name: string; kind?: string; brief?: string }
 
+/** 面包屑只放文章详情。列表页、单页、首页不放。 */
+export function isArticleDetail(page: BreadcrumbPage): boolean {
+  if (!page.name || page.name === '首页') return false
+  if (page.kind === '列表页' || page.kind === '单页') return false
+  if (page.kind === '详情页') return true
+  return /详情/.test(page.name)
+}
+
 function needsBreadcrumb(page: BreadcrumbPage): boolean {
-  if (page.name === '首页') return false
-  if (/面包屑/.test(page.brief || '')) return true
-  if (page.kind === '列表页' || page.kind === '详情页') return true
-  return false
+  return isArticleDetail(page)
+}
+
+/** 列表页、单页、首页上的面包屑删掉。文章详情页留下。 */
+export function stripListBreadcrumb(html: string, page: BreadcrumbPage): string {
+  if (isArticleDetail(page)) return html
+  return html.replace(/<nav\b[^>]*(?:breadcrumb|\bcrumb\b|aria-label\s*=\s*["']面包屑["'])[^>]*>[\s\S]*?<\/nav>/gi, '')
 }
 
 function crumbBlocks(html: string): string[] {
@@ -42,13 +53,7 @@ function fileOf(href: string): string {
 }
 
 function parentListName(detailName: string, panelPages: BreadcrumbPage[]): string {
-  const short = detailName.replace(/详情$/, '').trim()
-  if (panelPages.some((p) => p.name === short)) return short
-  if (/案例/.test(detailName)) {
-    const list = panelPages.find((p) => p.name === '客户案例' || (p.name.includes('案例') && !p.name.includes('详情')))
-    if (list) return list.name
-  }
-  return short
+  return parentPageName(detailName, panelPages)
 }
 
 function routeFile(listName: string, routes: Map<string, string>): string {
@@ -85,6 +90,10 @@ export function breadcrumbGateReasons(
 
     if (/详情/.test(spec.name)) {
       const listName = parentListName(spec.name, panelPages)
+      if (!listName) {
+        reasons.push(`无法唯一确定「${spec.name}」所属栏目，请明确详情与栏目关系`)
+        continue
+      }
       const expect = routeFile(listName, routes)
       if (!expect) {
         reasons.push(`顶栏里还没有「${listName}」对应的 .html，无法核对面包屑`)

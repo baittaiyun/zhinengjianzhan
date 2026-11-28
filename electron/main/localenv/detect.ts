@@ -1,10 +1,19 @@
 import { execFile } from 'child_process'
 import fs from 'fs'
-import os from 'os'
 import path from 'path'
+import { Worker } from 'worker_threads'
 import { promisify } from 'util'
 import type { CoreEnvId, EnvDetectResult, EnvItem } from './types'
-import { getSelectedEnv, getStoredEnvPath, setSelectedEnv } from './store'
+import {
+  clearScanned,
+  clearStoredEnvPath,
+  getScannedAt,
+  getSelectedEnv,
+  getStoredEnvPath,
+  markScanned,
+  setSelectedEnv,
+  setStoredEnvPath
+} from './store'
 
 const execFileAsync = promisify(execFile)
 
@@ -19,24 +28,76 @@ const INSTALL_URL: Record<CoreEnvId, string> = {
 const BT_PROCESS = ['btsoft.exe', 'bt.exe', 'btpanel.exe']
 const XP_PROCESS = ['phpstudy_pro.exe', 'phpstudy.exe', 'xiaopi.exe']
 
-function driveRoots(): string[] {
-  const roots = new Set<string>()
-  const system = process.env.SystemDrive || 'C:'
-  roots.add(system.endsWith(':') ? `${system}\\` : system)
-  if (process.platform === 'win32') {
-    for (let code = 65; code <= 90; code += 1) {
-      const root = `${String.fromCharCode(code)}:\\`
-      if (exists(root)) roots.add(root)
+const PROBE_MS = 3000
+
+const BT_MARKERS = [
+  'BtSoft.exe',
+  'btPanel.exe',
+  'panel\\BT-Panel',
+  'panel\\data\\port.pl',
+  'panel\\class',
+  'nginx',
+  'panel\\BTPanel'
+]
+const XP_MARKERS = [
+  'COM\\phpstudy_pro.exe',
+  'phpstudy_pro.exe',
+  'phpStudy.exe',
+  'Extensions',
+  'PHPTutorial'
+]
+
+/** 后台线程里查一个盘上的候选目录。主进程到点就杀掉线程，不在主进程里同步扫盘。 */
+const SCAN_WORKER = `
+const { parentPort, workerData } = require('worker_threads')
+const fs = require('fs')
+const path = require('path')
+function exists(p) {
+  try { fs.accessSync(p); return true } catch (e) { return false }
+}
+function installed(dir, rels) {
+  if (!dir || !exists(dir)) return false
+  for (const rel of rels) {
+    if (exists(path.join(dir, rel))) return true
+  }
+  return false
+}
+function pick(cands, rels, checked) {
+  for (const item of cands) {
+    checked.push(item)
+    if (!exists(item)) continue
+    if (installed(item, rels)) return item
+    const parent = path.dirname(item)
+    if (parent && parent !== item) {
+      checked.push(parent)
+      if (installed(parent, rels)) return parent
     }
-  } else {
-    roots.add('/')
   }
-  try {
-    roots.add(os.homedir())
-  } catch {
-    /* ignore */
-  }
-  return [...roots]
+  return null
+}
+const checked = []
+const bt = pick(workerData.bt || [], workerData.btRels || [], checked)
+const xp = pick(workerData.xp || [], workerData.xpRels || [], checked)
+parentPort.postMessage({ bt: bt, xp: xp, checked: checked })
+`
+
+type ProbeHit = 'ok' | 'missing' | 'timeout'
+
+function probe(target: string): Promise<ProbeHit> {
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (hit: ProbeHit) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(hit)
+    }
+    const timer = setTimeout(() => finish('timeout'), PROBE_MS)
+    fs.promises.access(target).then(
+      () => finish('ok'),
+      () => finish('missing')
+    )
+  })
 }
 
 function exists(target: string): boolean {
@@ -54,72 +115,129 @@ function firstExisting(candidates: string[]): string | null {
   return null
 }
 
-function hasAny(dir: string, rels: string[]): boolean {
-  return rels.some((rel) => exists(path.join(dir, rel)))
-}
-
-function isBtInstalled(dir: string): boolean {
-  if (!exists(dir)) return false
-  return hasAny(dir, [
-    'BtSoft.exe',
-    'btPanel.exe',
-    'panel\\BT-Panel',
-    'panel\\data\\port.pl',
-    'panel\\class',
-    'nginx',
-    'panel\\BTPanel'
-  ])
-}
-
-function isXpInstalled(dir: string): boolean {
-  if (!exists(dir)) return false
-  return hasAny(dir, [
-    'COM\\phpstudy_pro.exe',
-    'phpstudy_pro.exe',
-    'phpStudy.exe',
-    'Extensions',
-    'PHPTutorial'
-  ])
-}
-
-function firstReal(candidates: string[], ok: (dir: string) => boolean): string | null {
-  for (const item of candidates) {
-    if (!exists(item)) continue
-    if (ok(item)) return item
-    const parent = path.dirname(item)
-    if (ok(parent)) return parent
+/** 记下的目录是否还装着。超时不当成已卸载，避免休眠盘被清掉。 */
+async function confirmInstalled(dir: string, markers: string[]): Promise<'yes' | 'no' | 'unknown'> {
+  const dirHit = await probe(dir)
+  if (dirHit === 'timeout') {
+    console.log(`[env] 确认目录超时，不当成已卸载 ${dir}`)
+    return 'unknown'
   }
-  return null
+  if (dirHit === 'missing') return 'no'
+  for (const rel of markers) {
+    const hit = await probe(path.join(dir, rel))
+    if (hit === 'ok') return 'yes'
+    if (hit === 'timeout') {
+      console.log(`[env] 确认目录超时，不当成已卸载 ${dir}`)
+      return 'unknown'
+    }
+  }
+  return 'no'
 }
 
-function findBtPath(): string | null {
-  const stored = getStoredEnvPath('bt')
-  if (stored && isBtInstalled(stored)) return stored
-  const hits: string[] = []
-  for (const root of driveRoots()) {
-    hits.push(
-      path.join(root, 'BtSoft'),
-      path.join(root, 'BtSoft', 'panel'),
-      path.join(root, 'www', 'server', 'panel')
-    )
+type Remembered = { path: string | null; installed: boolean; scan: boolean }
+
+async function rememberInstall(id: CoreEnvId, markers: string[]): Promise<Remembered> {
+  const stored = getStoredEnvPath(id)
+  if (stored) {
+    const verdict = await confirmInstalled(stored, markers)
+    if (verdict === 'yes') {
+      console.log(`[env] 确认记下的目录 ${stored}`)
+      return { path: stored, installed: true, scan: false }
+    }
+    if (verdict === 'unknown') return { path: null, installed: false, scan: false }
+    clearStoredEnvPath(id)
+    console.log(`[env] ${stored} 已经不在，标成未安装，不自动扫盘`)
+    return { path: null, installed: false, scan: false }
   }
-  hits.push('/www/server/panel', '/www/server/panel/BT-Panel')
-  return firstReal(hits, isBtInstalled)
+  if (getScannedAt()) return { path: null, installed: false, scan: false }
+  return { path: null, installed: false, scan: true }
 }
 
-function findXpPath(): string | null {
-  const stored = getStoredEnvPath('xp')
-  if (stored && isXpInstalled(stored)) return stored
-  const hits: string[] = []
-  for (const root of driveRoots()) {
-    hits.push(
-      path.join(root, 'phpstudy_pro'),
-      path.join(root, 'phpStudy'),
-      path.join(root, 'phpstudy'),
-      path.join(root, 'xp.cn')
-    )
+async function listDriveRoots(): Promise<string[]> {
+  if (process.platform !== 'win32') {
+    const hit = await probe('/')
+    if (hit === 'timeout') console.log('[env] / 超过 3 秒没有响应，跳过')
+    return hit === 'ok' ? ['/'] : []
   }
-  return firstReal(hits, isXpInstalled)
+  const roots: string[] = []
+  for (const letter of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') {
+    const root = `${letter}:\\`
+    const hit = await probe(root)
+    if (hit === 'ok') roots.push(root)
+    else if (hit === 'timeout') console.log(`[env] ${root} 超过 3 秒没有响应，跳过`)
+  }
+  return roots
+}
+
+function driveCandidates(root: string): { bt: string[]; xp: string[] } {
+  const bt = [
+    path.join(root, 'BtSoft'),
+    path.join(root, 'BtSoft', 'panel'),
+    path.join(root, 'www', 'server', 'panel')
+  ]
+  const xp = [
+    path.join(root, 'phpstudy_pro'),
+    path.join(root, 'phpStudy'),
+    path.join(root, 'phpstudy'),
+    path.join(root, 'xp.cn')
+  ]
+  if (root === '/') {
+    bt.push('/www/server/panel', '/www/server/panel/BT-Panel')
+  }
+  return { bt, xp }
+}
+
+function scanDrive(root: string): Promise<{ bt: string | null; xp: string | null; checked: string[] }> {
+  const empty = { bt: null, xp: null, checked: [] as string[] }
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (value: { bt: string | null; xp: string | null; checked: string[] }) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(value)
+    }
+    const cands = driveCandidates(root)
+    const worker = new Worker(SCAN_WORKER, {
+      eval: true,
+      workerData: { bt: cands.bt, xp: cands.xp, btRels: BT_MARKERS, xpRels: XP_MARKERS }
+    })
+    const timer = setTimeout(() => {
+      console.log(`[env] ${root} 超过 3 秒没有响应，跳过`)
+      void worker.terminate()
+      finish(empty)
+    }, PROBE_MS)
+    worker.once('message', (msg: { bt?: string | null; xp?: string | null; checked?: string[] }) => {
+      void worker.terminate()
+      finish({
+        bt: msg?.bt || null,
+        xp: msg?.xp || null,
+        checked: Array.isArray(msg?.checked) ? msg.checked : []
+      })
+    })
+    worker.once('error', (err: Error) => {
+      console.log(`[env] 扫盘失败 ${root} ${err.message}`)
+      void worker.terminate()
+      finish(empty)
+    })
+  })
+}
+
+async function scanAllDrives(): Promise<{ bt: string | null; xp: string | null; checked: string[] }> {
+  const roots = await listDriveRoots()
+  console.log(`[env] 全盘扫描开始 ${roots.join(' ') || '没有可扫的盘'}`)
+  let bt: string | null = null
+  let xp: string | null = null
+  const checked: string[] = []
+  for (const root of roots) {
+    const found = await scanDrive(root)
+    checked.push(...found.checked)
+    if (!bt && found.bt) bt = found.bt
+    if (!xp && found.xp) xp = found.xp
+  }
+  console.log(`[env] 全盘扫描结束，检查了 ${checked.length} 个路径`)
+  if (checked.length) console.log(`[env] 扫过的路径 ${checked.join(' | ')}`)
+  return { bt, xp, checked }
 }
 
 function readBtPanelUrl(installPath: string | null): string | null {
@@ -157,12 +275,10 @@ function findLaunchExe(id: CoreEnvId, installPath: string | null): string | null
 }
 
 let namesCache: { at: number; names: Set<string> } | null = null
-let envCache: { at: number; value: EnvDetectResult } | null = null
-const DETECT_TTL = 8000
+const NAMES_TTL = 8000
 
 export function invalidateEnvDetect(): void {
   namesCache = null
-  envCache = null
 }
 
 async function runningNames(): Promise<Set<string>> {
@@ -191,7 +307,7 @@ async function runningNames(): Promise<Set<string>> {
 }
 
 export async function listRunningNames(force = false): Promise<Set<string>> {
-  if (!force && namesCache && Date.now() - namesCache.at < DETECT_TTL) return namesCache.names
+  if (!force && namesCache && Date.now() - namesCache.at < NAMES_TTL) return namesCache.names
   const names = await runningNames()
   namesCache = { at: Date.now(), names }
   return names
@@ -230,12 +346,35 @@ function buildItem(
   }
 }
 
+/**
+ * 安装目录以 environment.json 为准，不放内存缓存。
+ * force=false：有记下的目录就只确认，没扫过才全盘扫一次。
+ * force=true：清掉扫过标记和记下的目录，再全盘扫一次。只有本地环境页「重新检测」会传 true。
+ */
 export async function detectEnvironments(force = false): Promise<EnvDetectResult> {
-  if (!force && envCache && Date.now() - envCache.at < DETECT_TTL) return envCache.value
-  const processes = await listRunningNames(force)
-  const btPath = findBtPath()
-  const xpPath = findXpPath()
-  const selectedId = autoPickEnv()
+  if (force) {
+    clearScanned()
+    clearStoredEnvPath('bt')
+    clearStoredEnvPath('xp')
+  }
+  const processes = await listRunningNames(false)
+  let bt = await rememberInstall('bt', BT_MARKERS)
+  let xp = await rememberInstall('xp', XP_MARKERS)
+  if (bt.scan || xp.scan) {
+    const found = await scanAllDrives()
+    if (bt.scan && found.bt) {
+      setStoredEnvPath('bt', found.bt)
+      bt = { path: found.bt, installed: true, scan: false }
+    }
+    if (xp.scan && found.xp) {
+      setStoredEnvPath('xp', found.xp)
+      xp = { path: found.xp, installed: true, scan: false }
+    }
+    markScanned()
+  }
+  const btPath = bt.installed ? bt.path : null
+  const xpPath = xp.installed ? xp.path : null
+  const selectedId = autoPickEnv({ bt: btPath, xp: xpPath })
   const items: EnvItem[] = [
     buildItem('bt', '宝塔面板', btPath, isRunning(processes, BT_PROCESS), {
       panelUrl: readBtPanelUrl(btPath),
@@ -246,16 +385,16 @@ export async function detectEnvironments(force = false): Promise<EnvDetectResult
     })
   ]
   for (const item of items) item.selected = item.id === selectedId && item.installed
-  const value = { items, selectedId: items.some((item) => item.selected) ? selectedId : null }
-  envCache = { at: Date.now(), value }
-  return value
+  return { items, selectedId: items.some((item) => item.selected) ? selectedId : null }
 }
 
-/** 没选过环境、本机只装了一个时，直接选上它 */
-export function autoPickEnv(): CoreEnvId | null {
+/** 只用记下的目录。任何情况下都不扫盘。 */
+export function autoPickEnv(paths?: { bt?: string | null; xp?: string | null }): CoreEnvId | null {
   const current = getSelectedEnv()
   if (current) return current
-  const found = ([['bt', findBtPath()], ['xp', findXpPath()]] as const).filter(([, dir]) => dir)
+  const bt = paths && 'bt' in paths ? paths.bt : getStoredEnvPath('bt')
+  const xp = paths && 'xp' in paths ? paths.xp : getStoredEnvPath('xp')
+  const found = ([['bt', bt], ['xp', xp]] as const).filter(([, dir]) => dir)
   if (found.length !== 1) return null
   setSelectedEnv(found[0][0])
   invalidateEnvDetect()

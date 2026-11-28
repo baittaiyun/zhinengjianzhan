@@ -27,9 +27,11 @@ const emit = defineEmits<{ panel: [NeedPanelState]; switchSite: []; devMode: [De
 
 const pageHeadline = computed(() => {
   const pages = props.work?.pages || []
+  const step = props.work?.step || ''
   const writing = pages.find((page) => page.state === 'writing')
   const shown = pages.filter((page) => page.state === 'shown').length
-  if (writing) return `正在写「${writing.name}」`
+  if (step === '整站设计稿') return '正在做整站设计稿'
+  if (writing) return `正在写「${writing.name}」${step ? `· ${step}` : ''}`
   if (pages.length && shown === pages.length) return `${shown} 页都已显示`
   return shown ? `已显示 ${shown}/${pages.length}` : '准备中'
 })
@@ -69,6 +71,7 @@ const draggingFile = ref(false)
 const dropNote = ref('')
 const pendingQr = ref<{ name: string; data: string } | null>(null)
 const QR_WORD = /二维码|微信/
+const LOGO_WORD = /logo|标志|商标/i
 let dragDepth = 0
 const sending = ref(false)
 const online = ref(false)
@@ -81,8 +84,7 @@ let protoKickoffStarted = false
 
 const handoffCaption = computed(() => {
   if (props.phase === 'dev') return props.bootNote || '开发中'
-  const writing = props.work?.pages.find((page) => page.state === 'writing')
-  return writing ? `正在设计「${writing.name}」` : '正在设计中'
+  return pageHeadline.value
 })
 
 const pageBusy = computed(() => (props.work?.pages || []).some((page) => page.state === 'writing'))
@@ -229,10 +231,6 @@ function toggleThink(i: number) {
   thinkOpen.value = { ...thinkOpen.value, [i]: !thinkOpen.value[i] }
 }
 
-function onWinFocus() {
-  void load()
-}
-
 let stopChatPush: (() => void) | null = null
 onMounted(() => {
   stopChatPush = window.electronAPI.build.onChatPush((payload) => {
@@ -246,7 +244,6 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   stopChatPush?.()
-  window.removeEventListener('focus', onWinFocus)
   stopType()
   if (savedTimer) window.clearTimeout(savedTimer)
 })
@@ -278,8 +275,6 @@ watch(
     })
   }
 )
-window.addEventListener('focus', onWinFocus)
-
 type ReplyBlock = { kind: 'p'; text: string } | { kind: 'items'; items: string[] }
 
 function plain(raw: string): string {
@@ -440,6 +435,7 @@ function takeImage(file: File) {
   reader.onload = () => {
     const data = String(reader.result || '')
     if (QR_WORD.test(draft.value)) void saveQr(data)
+    else if (LOGO_WORD.test(draft.value)) void saveLogo(data)
     else pendingQr.value = { name: file.name, data }
   }
   reader.readAsDataURL(file)
@@ -457,9 +453,21 @@ async function saveQr(data: string) {
   await scrollDown()
 }
 
+async function saveLogo(data: string) {
+  pendingQr.value = null
+  const res = await window.electronAPI.build.saveLogo(data, true)
+  if (!res.ok) {
+    messages.value.push({ role: 'ai', text: res.message || 'Logo 没存上，请再试一次。' })
+  } else {
+    emit('panel', res.data.panel)
+    if (res.data.messages) messages.value = res.data.messages
+  }
+  await scrollDown()
+}
+
 function notQr() {
   pendingQr.value = null
-  dropNote.value = '需求对话里的图片只用来收微信二维码，别的图片请用文字跟 AI 说'
+  dropNote.value = '需求对话里的图片只用来收 Logo 和微信二维码，别的图片请用文字跟 AI 说'
 }
 
 function onPicked(list: FileList | null) {
@@ -541,7 +549,16 @@ watch(draft, () => nextTick(fitComposer))
 async function send() {
   const text = draft.value.trim()
   const files = pendingFiles.value
-  if (pendingQr.value && QR_WORD.test(text) && props.phase === 'need') await saveQr(pendingQr.value.data)
+  if (pendingQr.value && props.phase === 'need') {
+    const data = pendingQr.value.data
+    if (QR_WORD.test(text)) await saveQr(data)
+    else if (LOGO_WORD.test(text)) await saveLogo(data)
+    // 「这是 logo」这种只为说明图片的话，存完就算，不再发给模型
+    if (!pendingQr.value && text.length <= 12) {
+      draft.value = ''
+      return
+    }
+  }
   if ((!text && !files.length) || sending.value || props.booting) return
   if (props.phase === 'deploy') {
     messages.value.push({ role: 'user', text })
@@ -629,7 +646,7 @@ defineExpose({ prefillDraft })
           <ol>
             <li v-for="page in work.pages" :key="page.name">
               <i :class="page.state" />
-              <span>{{ page.name }} · {{ page.state === 'shown' ? '已显示' : page.state === 'writing' ? '正在写' : '还没开始' }}</span>
+              <span>{{ page.name }} · {{ page.state === 'shown' ? '已显示' : page.state === 'writing' ? `正在${work.step || '写'}` : page.state === 'stale' ? '旧版·等重画' : '还没开始' }}</span>
             </li>
           </ol>
         </article>
@@ -733,9 +750,10 @@ defineExpose({ prefillDraft })
       <p v-if="dropNote" class="drop-note">{{ dropNote }}</p>
       <div v-if="pendingQr" class="qr-ask">
         <img :src="pendingQr.data" alt="" />
-        <span>这是微信二维码吗？</span>
-        <button type="button" class="qr-yes" @click="saveQr(pendingQr.data)">是，存为微信二维码</button>
-        <button type="button" class="qr-no" @click="notQr">不是</button>
+        <span>这张图存成什么？</span>
+        <button type="button" class="qr-yes" @click="saveLogo(pendingQr.data)">Logo</button>
+        <button type="button" class="qr-yes" @click="saveQr(pendingQr.data)">微信二维码</button>
+        <button type="button" class="qr-no" @click="notQr">都不是</button>
       </div>
       <div v-if="pendingFiles.length" class="pending-files">
         <button v-for="(file, fi) in pendingFiles" :key="file.name + fi" type="button" class="file-chip" @click="removePending(fi)">
@@ -744,7 +762,7 @@ defineExpose({ prefillDraft })
       </div>
       <div class="chat-row">
         <DevModeBar v-if="phase === 'dev' && devMode" :mode="devMode" @pick="emit('devMode', $event)" />
-        <button v-if="phase === 'need'" type="button" class="file-btn" :disabled="sending" title="附上 Markdown、Word、PDF 或微信二维码图片" aria-label="附上文件" @click="pickFiles">
+        <button v-if="phase === 'need'" type="button" class="file-btn" :disabled="sending" title="附上 Markdown、Word、PDF，或 Logo / 微信二维码图片" aria-label="附上文件" @click="pickFiles">
           <svg viewBox="0 0 16 16" aria-hidden="true">
             <path d="M4.2 1.8h5.1L12.2 4.7v9.5H4.2V1.8z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
             <path d="M9.2 1.9v2.9h2.9" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />

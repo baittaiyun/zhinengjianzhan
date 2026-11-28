@@ -13,7 +13,7 @@
   "include": ["electron/**/*.ts", "electron.vite.config.ts", "src/utils/paletteTitles.ts", "src/utils/protoFloat.ts", "src/shared/trial.ts", "src/utils/protoLinkGate.ts", "src/utils/protoEditChatParse.ts", "src/utils/protoAccept.ts", "src/utils/protoBreadcrumbGate.ts", "src/utils/protoHtmlValid.ts",
     "src/utils/protoNav.ts",
     "src/utils/protoMarks.ts",
-    "src/utils/protoSiteChrome.ts", "src/shared/plan-quota.ts", "src/shared/dashboard-stats.ts", "src/shared/upgrade.ts",
+    "src/utils/protoHtmlTree.ts", "src/utils/protoSiteChrome.ts", "src/utils/protoVisualContract.ts", "src/utils/protoParts.ts", "src/shared/plan-quota.ts", "src/shared/dashboard-stats.ts", "src/shared/upgrade.ts",
     "src/components/build/industry-catalog.ts",
     "src/components/build/visual-styles.ts"]
 }

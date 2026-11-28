@@ -25,7 +25,7 @@ async function load() {
   error.value = ''
   try {
     snap.value = await upgradeSnapshot(true)
-    locked.value = Boolean(snap.value.packaged && latest.value?.newer && latest.value.force)
+    locked.value = snap.value.blocked !== '' || Boolean(snap.value.packaged && latest.value?.newer && latest.value.force)
   } catch (err) {
     error.value = plainError(err, '没有读到更新说明')
   }
@@ -50,6 +50,11 @@ function close() {
   upgradeDialogOpen.value = false
 }
 
+/** 锁住不能继续用时，给用户一个体面的出口：直接关掉软件。 */
+function quitApp() {
+  void window.electronAPI.window.close()
+}
+
 watch(upgradeDialogOpen, (open) => {
   progress.value = null
   busy.value = false
@@ -62,7 +67,8 @@ onMounted(async () => {
   })
   if (upgradeDialogOpen.value) void load()
   try {
-    if ((await upgradeGate()).force) {
+    const gate = await upgradeGate()
+    if (gate.force || gate.blocked) {
       locked.value = true
       upgradeDialogOpen.value = true
     }
@@ -85,6 +91,10 @@ onUnmounted(() => stopProgress?.())
       <template v-else>
         <p class="ver">当前版本 {{ snap.current }}</p>
         <p v-if="snap.offline" class="muted">没有读到更新说明</p>
+        <template v-else-if="snap.blocked">
+          <p class="muted">{{ snap.blocked }}</p>
+          <button type="button" class="btn btn-ghost" @click="quitApp">关闭软件</button>
+        </template>
         <template v-else-if="latest">
           <p class="ver">{{ latest.version }} · {{ latest.published }}</p>
           <p v-if="locked" class="muted">这一版必须安装，装完才能继续用。</p>
@@ -96,9 +106,12 @@ onUnmounted(() => stopProgress?.())
             </div>
             <p class="muted">{{ progress.message }}</p>
           </div>
-          <button v-if="canInstall" type="button" class="btn btn-primary" :disabled="busy" @click="install">
-            {{ busy ? '正在安装…' : '下载并安装' }}
-          </button>
+          <div class="actions">
+            <button v-if="canInstall" type="button" class="btn btn-primary" :disabled="busy" @click="install">
+              {{ busy ? '正在安装…' : '下载并安装' }}
+            </button>
+            <button v-if="locked" type="button" class="btn btn-ghost" :disabled="busy" @click="quitApp">关闭软件</button>
+          </div>
         </template>
         <p v-else class="muted">还没有新版本。</p>
         <p v-if="error" class="muted">{{ error }}</p>
@@ -164,6 +177,24 @@ onUnmounted(() => stopProgress?.())
 .btn:disabled {
   opacity: 0.72;
   cursor: default;
+}
+.actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.btn-ghost {
+  padding: 8px 14px;
+  border: 1px solid #d9dee7;
+  border-radius: 10px;
+  background: #fff;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+.btn-ghost:hover {
+  color: var(--text, #1f2937);
+  border-color: #c3cad6;
 }
 .progress {
   margin-top: 14px;

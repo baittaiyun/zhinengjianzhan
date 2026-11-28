@@ -1,6 +1,7 @@
 import { imageGenNote } from './imageGenLog'
 import { noteImage } from '../dashboard/usageLedger'
 import { afterPlatformCall, readImageCredential } from './ModelConfigService'
+import { CUTOUT_PROMPT, keyOutGreen } from './cutoutImage'
 
 const IMAGE_TIMEOUT_MS = 120_000
 const WAIT_NOTE_MS = 15_000
@@ -37,9 +38,13 @@ async function downloadImage(src: string, label: string, started: number): Promi
   return Buffer.from(await res.arrayBuffer())
 }
 
-export async function generateChatImage(prompt: string, label = '一张'): Promise<GeneratedImage> {
-  const text = prompt.trim()
+export type GenerateImageOptions = { /** 镂空：出绿幕底再抠成透明 PNG */ cutout?: boolean }
+
+export async function generateChatImage(prompt: string, label = '一张', opts: GenerateImageOptions = {}): Promise<GeneratedImage> {
+  let text = prompt.trim()
   if (!text) throw new Error('出图需要提示词')
+  if (opts.cutout) text = `${text}
+${CUTOUT_PROMPT}`
   const cred = readImageCredential()
   const size = imageSize(cred.provider, cred.model)
   const body: Record<string, unknown> = {
@@ -113,5 +118,14 @@ export async function generateChatImage(prompt: string, label = '一张'): Promi
   }
   noteImage()
   imageGenNote(`[生图] ${label} 成功 ${bytes.length} 字节，用时 ${waitedSec(started)} 秒`)
+  if (opts.cutout) {
+    try {
+      const png = keyOutGreen(bytes)
+      imageGenNote(`[生图] ${label} 已抠成透明 PNG ${png.length} 字节`)
+      return { bytes: png }
+    } catch (error) {
+      imageGenNote(`[生图] ${label} 抠底失败，保留原图：${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
   return { bytes }
 }

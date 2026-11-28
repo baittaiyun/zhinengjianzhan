@@ -1,10 +1,4 @@
-import { designerPanel, wishBlock } from '../agent/buildSession'
-import { usageJson } from '../dashboard/usageLedger'
-import { readAgentSkill } from '../agent/readSkill'
-import { closePage } from '../agent/protoHtmlExtract'
-import { parseDesignBatch } from '../agent/protoParse'
 import { isDeliverablePrototypeHtml } from '../agent/protoHtmlValid'
-import { chatBody } from '../model/chatRequest'
 import { readChatCredential } from '../model/ModelConfigService'
 import {
   appendMessages,
@@ -12,6 +6,7 @@ import {
   nextMessageId,
   readMessages,
   readPanel,
+  readProtoKit,
   readPrototypePages,
   writePrototypeHtml,
   writePrototypePages,
@@ -20,56 +15,16 @@ import {
   type PrototypePageRecord
 } from '../agent/buildSession'
 import { parseProtoEditChat } from '../../../src/utils/protoEditChatParse'
-import { fixFloat, wantWechat, wechatChangeLine, wechatKit } from '../../../src/utils/protoFloat'
-import { setWechatMode, wechatQrSrc } from '../agent/buildSession'
-import { refreshSavedFloats } from './ProtoDesignService'
+import { wantWechat, wechatChangeLine } from '../../../src/utils/protoFloat'
+import { setWechatMode } from '../agent/buildSession'
+import { refreshSavedFloats, rewriteProtoBlock, runPageChecks, tidyPage } from './ProtoDesignService'
+import { assemblePage, blockHtml, disassemble, replaceBlock } from './protoAssemble'
+import { blockShot } from './protoChecks'
+import { htmlElements, htmlAttr } from '../../../src/utils/protoHtmlTree'
 import { emitProtoWork, type ProtoPageWork, type ProtoWork } from './protoWork'
 import { getMainWindow } from '../win'
 
-const FETCH_MS = 600_000
-const MAX_TOKENS = 32_768
-
 let editJob: Promise<void> | null = null
-
-function patchSystemPrompt(panel: NeedPanelState): string {
-  return [
-    readAgentSkill('global/skills/content-policy.md'),
-    readAgentSkill('global/skills/proto.md'),
-    readAgentSkill('global/skills/page-design.md'),
-    '用户在预览里选中了一块并提了修改要求。你只负责出 HTML，不要写解释。',
-    '交付：先一个小 JSON（pages 仅 1 项，name 与当前页一致；images 可 []），紧接着 ```html 围住**完整一页** HTML（含顶栏、页脚，内联 style，不要外链 site.css）。',
-    '只改用户要求的部分（如背景、间距、颜色、布局）；其余板块尽量保持原有文案和结构。',
-    '必须保留页面上已有的 data-jz-edit-id 属性；不要删掉未改区域的 id。',
-    wishBlock(panel) ? `${wishBlock(panel)}\n用户这次在预览里明确提的修改，跟上面冲突时以这次为准。` : '',
-    `panel：${JSON.stringify(designerPanel(panel))}`
-  ]
-    .filter(Boolean)
-    .join('\n\n')
-}
-
-async function callDesigner(system: string, user: string): Promise<string> {
-  const cred = readChatCredential('design')
-  const res = await fetch(cred.url, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${cred.apiKey}`,
-      'Content-Type': 'application/json'
-    },
-    signal: AbortSignal.timeout(FETCH_MS),
-    body: JSON.stringify(
-      chatBody(cred.url, cred.model, [
-        { role: 'system', content: system },
-        { role: 'user', content: user }
-      ], { think: false, cap: 'official', maxCompletionTokens: MAX_TOKENS })
-    )
-  })
-  const body = (await usageJson(res, 'design')) as {
-    error?: { message?: string }
-    choices?: { message?: { content?: string } }[]
-  }
-  if (!res.ok) throw new Error(body.error?.message || `设计师接口返回 ${res.status}`)
-  return body.choices?.[0]?.message?.content?.trim() || ''
-}
 
 function workSnapshot(panel: NeedPanelState, coding: boolean, page?: PrototypePageRecord): ProtoWork {
   const saved = readPrototypePages()
@@ -81,6 +36,7 @@ function workSnapshot(panel: NeedPanelState, coding: boolean, page?: PrototypePa
     pages,
     images: [],
     coding,
+    step: coding ? '改块' : undefined,
     page: page ? { name: page.name, html: page.html } : undefined
   }
 }
@@ -100,6 +56,18 @@ function doneText(pageName: string, editId: string): string {
   return `完成了。「${pageName}」里选中的这一块（#${editId}）已按你的要求改好，右侧预览已更新。`
 }
 
+/** 在存下的整页 HTML 里找 data-jz-edit-id 所在的顶层板块名；在顶栏/页脚里返回 'header'/'footer' */
+function blockOfEditId(html: string, editId: string): string {
+  const hit = htmlElements(html).find((el) => htmlAttr(el, 'data-jz-edit-id') === editId)
+  if (!hit) return ''
+  for (let p: typeof hit | null = hit; p; p = p.parent) {
+    if (p.name === 'header') return 'header'
+    if (p.name === 'footer') return 'footer'
+    if (p.name === 'section' && htmlAttr(p, 'data-block')) return htmlAttr(p, 'data-block') || ''
+  }
+  return ''
+}
+
 async function runEdit(userText: string): Promise<void> {
   const req = parseProtoEditChat(userText)
   if (!req) return
@@ -107,24 +75,50 @@ async function runEdit(userText: string): Promise<void> {
   const pages = readPrototypePages()
   const existing = pages.find((p) => p.name === req.pageName)
   if (!existing?.html) throw new Error(`还没有「${req.pageName}」的页面可改`)
+  const kit = readProtoKit()
+  if (!kit) throw new Error('还没有整站样板，请先重画原型')
 
   emitProtoWork(workSnapshot(panel, true, existing))
   console.log('[proto] 选中改稿', req.pageName, req.editId)
 
-  const userPrompt = [
-    `只改「${req.pageName}」这一页。选中块 data-jz-edit-id="${req.editId}"。`,
-    `当前页 HTML（在此基础上改，不要另起空白模板）：`,
-    existing.html.length > 120_000 ? `${existing.html.slice(0, 120_000)}\n<!-- 截断 -->` : existing.html,
-    '',
-    '用户要求：',
-    userText
-  ].join('\n')
+  const blockName = blockOfEditId(existing.html, req.editId)
+  if (blockName === 'header' || blockName === 'footer') {
+    throw new Error('顶栏和页脚是全站共用的，请在需求里改栏目或联系方式后重画原型')
+  }
+  const sections = disassemble(existing.html).sections
+  const current = blockName ? blockHtml(sections, blockName) : ''
+  if (!current) throw new Error(`没找到选中的这一块，请在预览里重新选中再发`)
 
-  const content = await callDesigner(patchSystemPrompt(panel), userPrompt)
-  const parsed = parseDesignBatch(content)
-  let row = parsed.pages.find((p) => p.name === req.pageName) || parsed.pages[0]
-  if (!row?.html?.includes('<')) throw new Error('设计师没有返回可用 HTML')
-  row = { name: req.pageName, html: fixFloat(closePage(row.html), wechatKit(panel, wechatQrSrc(panel))), file: existing.file }
+  const file = existing.file || kit.siteMap.find((row) => row.name === req.pageName)?.file || 'index.html'
+  const draft = kit.drafts[req.pageName] || ''
+  const cred = readChatCredential('design')
+
+  // 第一步：按用户要求改这一块（SOP 四）
+  const first = await rewriteProtoBlock(cred, kit, req.pageName, blockName, current, draft, [{ block: blockName, kind: 'request', detail: userText }], [])
+  if (!first) throw new Error('这一块没能改完，请缩小修改范围再发一次')
+  let nextSections = replaceBlock(sections, blockName, first)
+
+  // 第二步：只查这一块，有问题再改一轮
+  const checked = await runPageChecks(kit, panel, req.pageName, file, nextSections, draft)
+  const blockIssues = checked.issues.filter((issue) => issue.block === blockName)
+  if (blockIssues.length) {
+    const reportBlock = checked.report.blocks.find((b) => b.name === blockName)
+    const shots = reportBlock ? [blockShot(checked.report, 1280, reportBlock), blockShot(checked.report, 375, reportBlock)].filter(Boolean) : []
+    const again = await rewriteProtoBlock(cred, kit, req.pageName, blockName, blockHtml(nextSections, blockName), draft, blockIssues, shots)
+    if (again) {
+      const candidate = replaceBlock(nextSections, blockName, again)
+      const recheck = await runPageChecks(kit, panel, req.pageName, file, candidate, draft)
+      const left = recheck.issues.filter((issue) => issue.block === blockName)
+      if (left.length <= blockIssues.length && recheck.issues.length <= checked.issues.length) {
+        nextSections = candidate
+      }
+    }
+  }
+
+  const spec = panel.pages.find((row) => row.name === req.pageName)
+  const assembled = assemblePage(kit, { name: req.pageName, file }, nextSections, panel)
+  const row = tidyPage({ name: req.pageName, html: assembled, file }, spec, panel, pages)
+  row.file = existing.file
   if (!isDeliverablePrototypeHtml(row.html)) throw new Error('改稿结果不完整，请再发一次或缩小修改范围')
 
   const next = pages.map((p) => (p.name === req.pageName ? row : p))

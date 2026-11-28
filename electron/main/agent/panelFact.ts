@@ -32,9 +32,12 @@ export function panelFactAnswer(text: string, panel: NeedPanelState): string | n
   const asksAllColors = /(现在|目前).{0,12}(颜色|视觉|风格|配色)|(视觉风格|配色|颜色).{0,8}(是什么|是啥|哪些|什么样)/.test(compact)
   const oneLabel = (['主色', '辅助色', '点缀色'] as const).filter((label) => compact.includes(label))
   const asksOne = oneLabel.length === 1 && /是什么|是啥|是哪|现在|目前/.test(compact) && !asksAllColors
-  const asksBrand = /(品牌|公司).{0,8}(是什么|叫什么|是啥)|现在的品牌|品牌是/.test(compact)
-  const asksIndustry = /行业.{0,6}(是什么|是啥)|现在的行业/.test(compact)
-  const asksColumns = /栏目有哪些|有哪些栏目|现在有哪些页|页有哪些/.test(compact)
+  // 只认疑问句。「我们品牌是柏态云」是在告诉你，不是在问，不能截下来不给模型
+  const asking = /[?？]|是什么|是啥|叫什么|有哪些|哪几个|什么样|记成了|记的是|写的是/.test(compact)
+  if (!asking) return null
+  const asksBrand = /(品牌|公司)(名|名字|名称)?.{0,6}(是什么|叫什么|是啥|记成了|记的是|写的是)|现在的品牌/.test(compact)
+  const asksIndustry = /行业.{0,6}(是什么|是啥|记成了|记的是|写的是)|现在的行业/.test(compact)
+  const asksColumns = /栏目有哪些|有哪些栏目|现在有哪些页|栏目.{0,4}(是什么|是哪些|哪几个)/.test(compact)
 
   const parts: string[] = []
   if (asksAllColors) parts.push(colorSentence(panel))

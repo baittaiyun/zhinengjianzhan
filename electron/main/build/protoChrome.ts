@@ -1,1 +1,1 @@
-export { applySiteChrome, chromeFromPage, fixHeaderRefs, composePage, graftSiteHeader, siteHeaderHtml, type SiteChrome } from '../../../src/utils/protoSiteChrome'
+export { enforceSiteChrome, applySiteChrome, chromeFromPage, fixHeaderRefs, composePage, graftSiteHeader, siteHeaderHtml, type SiteChrome } from '../../../src/utils/protoSiteChrome'

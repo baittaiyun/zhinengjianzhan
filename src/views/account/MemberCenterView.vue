@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AvatarCrop from '@/components/account/AvatarCrop.vue'
 import defaultAvatar from '@/assets/default-avatar.png'
 import { useSessionStore } from '@/stores/session'
@@ -19,6 +19,8 @@ const fileEl = ref<HTMLInputElement | null>(null)
 const cropSrc = ref('')
 const hint = ref('')
 const saving = ref(false)
+
+onMounted(() => void session.refreshPlan())
 
 const phone = computed(() => session.user?.phone || '—')
 const plan = computed(() => session.user?.plan || '未开通')

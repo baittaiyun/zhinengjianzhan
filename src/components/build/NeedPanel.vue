@@ -69,6 +69,15 @@ const reference = ref('')
 const wechat = ref('')
 const wechatQr = ref('')
 const wechatMode = ref<NeedPanelState['wechatMode']>('')
+const phone = ref('')
+const address = ref('')
+const hours = ref('')
+const email = ref('')
+const icp = ref('')
+const logo = ref('')
+const logoSrc = ref('')
+const logoInput = ref<HTMLInputElement | null>(null)
+const logoNote = ref('')
 const qrSrc = ref('')
 const qrInput = ref<HTMLInputElement | null>(null)
 const qrNote = ref('')
@@ -205,13 +214,30 @@ function snapshot(): NeedPanelState {
     pages: pages.value,
     wechat: wechat.value,
     wechatQr: wechatQr.value,
-    wechatMode: wechatMode.value
+    wechatMode: wechatMode.value,
+    phone: phone.value,
+    address: address.value,
+    hours: hours.value,
+    email: email.value,
+    icp: icp.value,
+    logo: logo.value,
+    scaffold: {
+      cms: cmsId.value,
+      css: cssFramework.value,
+      analytics: analyticsId.value,
+      analyticsToken: analyticsToken.value,
+      seo: { ...seoChecks.value },
+      geo: { ...geoChecks.value }
+    }
   }
 }
 
 let panelReady = false
+let applying = 0
+let loadedSnap = ''
 
 function applyState(state: NeedPanelState) {
+  applying += 1
   panelReady = false
   brand.value = state.brand || ''
   industry.value = state.industry || ''
@@ -235,14 +261,42 @@ function applyState(state: NeedPanelState) {
   wechatQr.value = state.wechatQr || ''
   if (wechatQr.value !== prevQr) void refreshQrSrc()
   wechatMode.value = state.wechatMode || ''
+  phone.value = state.phone || ''
+  address.value = state.address || ''
+  hours.value = state.hours || ''
+  email.value = state.email || ''
+  icp.value = state.icp || ''
+  const prevLogo = logo.value
+  logo.value = state.logo || ''
+  if (logo.value !== prevLogo) void refreshLogoSrc()
+  const sc = state.scaffold
+  if (sc) {
+    if (CMS_SCAFFOLDS.some((item) => item.id === sc.cms && item.enabled)) cmsId.value = sc.cms as CmsScaffoldId
+    if (CSS_SCAFFOLDS.some((item) => item.id === sc.css)) cssFramework.value = sc.css as CssScaffoldId
+    if (ANALYTICS_OPTIONS.some((item) => item.id === sc.analytics)) analyticsId.value = sc.analytics as AnalyticsId
+    analyticsToken.value = sc.analyticsToken || ''
+    seoChecks.value = { ...defaultSeoChecks(), ...(sc.seo || {}) }
+    geoChecks.value = { ...defaultGeoChecks(), ...(sc.geo || {}) }
+  }
   if (state.columns?.length) columns.value = treeFrom(state.columns)
   else columns.value = [{ id: 'home', name: '首页', children: [], flat: true }]
   panelReady = true
+  window.setTimeout(() => {
+    applying = Math.max(0, applying - 1)
+    if (applying === 0) loadedSnap = JSON.stringify(snapshot())
+  }, 0)
 }
 
-async function persistPanel() {
-  if (!panelReady) return
-  await window.electronAPI.build.savePanel(snapshot())
+async function persistPanel(force = false) {
+  if (!panelReady || applying > 0) return
+  const text = JSON.stringify(snapshot())
+  if (!force && text === loadedSnap) return
+  loadedSnap = text
+  try {
+    await window.electronAPI.build.savePanel(JSON.parse(text) as NeedPanelState)
+  } catch (error) {
+    console.warn('[need] 右侧保存失败', error instanceof Error ? error.message : error)
+  }
 }
 
 function pickQr() {
@@ -258,6 +312,43 @@ function useQr() {
 async function refreshQrSrc() {
   const qr = await window.electronAPI.build.wechatQr()
   qrSrc.value = qr.ok ? qr.data : ''
+}
+
+async function refreshLogoSrc() {
+  if (!logo.value) {
+    logoSrc.value = ''
+    return
+  }
+  const res = await window.electronAPI.build.logo()
+  logoSrc.value = res.ok ? res.data : ''
+}
+
+function pickLogo() {
+  logoNote.value = ''
+  logoInput.value?.click()
+}
+
+function onLogoFile(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  const reader = new FileReader()
+  reader.onload = async () => {
+    const res = await window.electronAPI.build.saveLogo(String(reader.result || ''))
+    if (!res.ok) {
+      logoNote.value = res.message || 'Logo 没存上，请再试一次。'
+      return
+    }
+    logo.value = res.data.panel.logo || ''
+    logoSrc.value = res.data.src
+  }
+  reader.readAsDataURL(file)
+}
+
+function removeLogo() {
+  logo.value = ''
+  logoSrc.value = ''
 }
 
 function readQrFile(file: File) {
@@ -301,8 +392,20 @@ async function pickTone(swatch: { label: string; color: string }, event: Event) 
   if (saved.ok) applyState(saved.data)
 }
 
-function confirmNeed() {
+async function confirmNeed() {
+  const missing: string[] = []
+  if (!brand.value.trim()) missing.push('品牌或公司名')
+  if (!industry.value.trim()) missing.push('业务和行业')
+  if (!columns.value.some((item) => item.name.trim() && item.name.trim() !== '首页')) missing.push('栏目')
+  if (!pages.value.length) missing.push('各页怎么排')
+  if (!styleId.value) missing.push('视觉方向')
+  if (missing.length) {
+    hint.value = `还差：${missing.join('、')}。在对话里说一句，或在右侧直接填。`
+    return
+  }
   hint.value = ''
+  // 点确认时把右侧（含脚手架默认值）整份存一次，没动过的选项也落档
+  await persistPanel(true)
   emit('confirm')
 }
 
@@ -329,18 +432,20 @@ function applyDetectedEnv(items: LocalEnvItem[], selectedId: LocalEnvItem['id'] 
 }
 
 onMounted(async () => {
-  const [panelRes, envRes] = await Promise.all([
-    window.electronAPI.build.panel(),
-    window.electronAPI.localenv.detect({ force: false })
-  ])
+  const panelRes = await window.electronAPI.build.panel()
   applyState(panelRes.data)
-  if (envRes.ok) applyDetectedEnv(envRes.data.items, envRes.data.selectedId)
-  envDetecting.value = false
   const qr = await window.electronAPI.build.wechatQr()
   if (qr.ok) qrSrc.value = qr.data
+  // 环境探测不挡面板渲染，单独跑完再更新状态
+  try {
+    const envRes = await window.electronAPI.localenv.detect({ force: false })
+    if (envRes.ok) applyDetectedEnv(envRes.data.items, envRes.data.selectedId)
+  } finally {
+    envDetecting.value = false
+  }
 })
 
-watch([brand, industry, styleId, slogan, notes, must, mustNot, protoChanges, devChanges, confirmedSpec, needBaseline, protoSpec, devSpec, audience, reference, columns, toneColors, pages, wechat, wechatQr, wechatMode], () => { void persistPanel() }, { deep: true })
+watch([brand, industry, styleId, slogan, notes, must, mustNot, protoChanges, devChanges, confirmedSpec, needBaseline, protoSpec, devSpec, audience, reference, columns, toneColors, pages, wechat, wechatQr, wechatMode, phone, address, hours, email, icp, logo, cmsId, cssFramework, analyticsId, analyticsToken, seoChecks, geoChecks], () => { void persistPanel() }, { deep: true })
 
 defineExpose({ applyState })
 
@@ -353,6 +458,8 @@ const specLead = computed(() => {
     `一句话定位：${filled(slogan.value)}`,
     `目标客户：${audienceName}`,
     `参考网站：${filled(reference.value)}`,
+    `联系电话：${filled(phone.value)}`,
+    `公司地址：${filled(address.value)}`,
     `视觉风格：${styleName}`
   ].join('\n')
 })
@@ -560,6 +667,27 @@ const specTail = computed(() => {
             <p class="wx-tip">截图后点这一块，按 Ctrl+V 也能粘贴二维码</p>
             <p v-if="qrNote" class="wx-note">{{ qrNote }}</p>
             <input ref="qrInput" type="file" accept="image/png,image/jpeg" hidden @change="onQrFile" />
+          </div>
+          <div class="fld">
+            <label>联系方式 <em class="wish-sub">页脚和关于我们页会用</em></label>
+            <div class="contact-grid">
+              <input v-model="phone" class="input" placeholder="电话" />
+              <input v-model="email" class="input" placeholder="邮箱（不要就留空）" />
+              <input v-model="address" class="input" placeholder="地址" />
+              <input v-model="hours" class="input" placeholder="工作时间，如 周一到周五 9:00–17:00" />
+              <input v-model="icp" class="input" placeholder="备案号（还没下来就留空）" />
+            </div>
+          </div>
+          <div class="fld">
+            <label>Logo</label>
+            <div class="logo-row">
+              <img v-if="logoSrc" :src="logoSrc" class="logo-img" alt="Logo" />
+              <span v-else class="logo-empty">还没传，先用文字标占位</span>
+              <button type="button" class="wx-change" @click="pickLogo">{{ logoSrc ? '换一张' : '上传 Logo' }}</button>
+              <button v-if="logoSrc" type="button" class="wx-change" @click="removeLogo">去掉</button>
+            </div>
+            <p v-if="logoNote" class="wx-note">{{ logoNote }}</p>
+            <input ref="logoInput" type="file" accept="image/png,image/jpeg" hidden @change="onLogoFile" />
           </div>
           <div class="fld">
             <label>目标客户</label>
@@ -964,4 +1092,9 @@ const specTail = computed(() => {
   .analytics-grid{grid-template-columns:repeat(2,1fr);}
   .env-grid{grid-template-columns:1fr;}
 }
+.contact-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px;}
+.contact-grid .input:nth-child(3),.contact-grid .input:nth-child(4){grid-column:1 / -1;}
+.logo-row{display:flex;align-items:center;gap:8px;}
+.logo-img{height:36px;max-width:140px;object-fit:contain;background:#fff;border:1px solid #E5E7EB;border-radius:6px;padding:2px 4px;}
+.logo-empty{flex:1;font-size:12px;color:var(--muted);}
 </style>

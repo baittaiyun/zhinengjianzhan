@@ -1,10 +1,12 @@
 import type { PrototypePageRecord } from './buildSession'
 import { closePage, extractHtmlField } from './protoHtmlExtract'
 
-export type ProtoDesignBatch = { pages: PrototypePageRecord[]; images: { id: string; prompt: string }[] }
+/** 设计师交的占位图：cutout 为真表示要透明底镂空图（程序出绿幕底再抠底） */
+export type ProtoImagePrompt = { id: string; prompt: string; cutout?: boolean }
+export type ProtoDesignBatch = { pages: PrototypePageRecord[]; images: ProtoImagePrompt[] }
 
-function parseImagesFromText(cleaned: string): { id: string; prompt: string }[] {
-  const images: { id: string; prompt: string }[] = []
+function parseImagesFromText(cleaned: string): ProtoImagePrompt[] {
+  const images: ProtoImagePrompt[] = []
   const imageText = /"images"\s*:\s*(\[[\s\S]*?\])/.exec(cleaned)?.[1] || cleaned
   const pair = /"id"\s*:\s*"([^"]+)"\s*,\s*"prompt"\s*:\s*"((?:\\.|[^"\\])*)"/g
   let found: RegExpExecArray | null
@@ -70,7 +72,7 @@ export function parseDesignBatch(text: string): ProtoDesignBatch {
   const start = cleaned.indexOf('{')
   const end = cleaned.lastIndexOf('}')
   let pages: PrototypePageRecord[] = []
-  let images: { id: string; prompt: string }[] = []
+  let images: ProtoImagePrompt[] = []
   let named = ''
 
   if (start >= 0 && end > start) {
@@ -78,7 +80,7 @@ export function parseDesignBatch(text: string): ProtoDesignBatch {
       const data = JSON.parse(cleaned.slice(start, end + 1)) as {
         pages?: { name?: string; html?: string; file?: string }[]
         html?: string
-        images?: { id?: string; prompt?: string }[]
+        images?: { id?: string; prompt?: string; cutout?: unknown }[]
       }
       if (Array.isArray(data.pages)) {
         for (const row of data.pages) {
@@ -95,7 +97,7 @@ export function parseDesignBatch(text: string): ProtoDesignBatch {
       if (Array.isArray(data.images)) {
         images = data.images
           .filter((item) => item?.id && item.prompt)
-          .map((item) => ({ id: String(item.id), prompt: String(item.prompt) }))
+          .map((item) => ({ id: String(item.id), prompt: String(item.prompt), ...(item.cutout === true || item.cutout === 'true' ? { cutout: true } : {}) }))
       }
     } catch {
       /* truncated JSON */

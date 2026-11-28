@@ -22,6 +22,8 @@ export type UpgradeSnapshot = {
   current: string
   offline: boolean
   message: string
+  /** 柏态云不让这一版继续用时的提示（空串 = 正常） */
+  blocked: string
   latest: ReleaseCard | null
   history: ReleaseCard[]
 }
@@ -33,6 +35,7 @@ export type UpgradeProgress = {
 
 export type UpgradeGate = {
   force: boolean
+  blocked: string
 }
 
 export function emptyUpgrade(current = '0.0.0', packaged = false): UpgradeSnapshot {
@@ -41,6 +44,7 @@ export function emptyUpgrade(current = '0.0.0', packaged = false): UpgradeSnapsh
     current,
     offline: false,
     message: '',
+    blocked: '',
     latest: null,
     history: []
   }

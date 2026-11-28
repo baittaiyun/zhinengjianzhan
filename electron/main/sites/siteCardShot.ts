@@ -20,7 +20,11 @@ function homeHtml(id: string): string {
   const session = peekSiteSession(id)
   const pages = session.prototypePages || []
   const home = pages.find((page) => page.name === '首页') || pages[0]
-  const html = home?.html || session.prototypeHtml || ''
+  let html = home?.html || session.prototypeHtml || ''
+  if (!html.includes('<')) {
+    const name = home?.file && /^[a-z0-9]+(?:-[a-z0-9]+)*\.html$/i.test(home.file) ? home.file : 'home.html'
+    html = readVaultText(path.join(accountDir(), 'sites', id, 'proto-pages', name)) || ''
+  }
   if (!html || isStubPrototypeHtml(html) || !isDeliverablePrototypeHtml(html)) return ''
   return html
 }

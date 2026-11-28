@@ -15,6 +15,9 @@ import { registerUpgradeIpc } from './upgrade'
 import { TourService } from '../tour/TourService'
 import { sendBuildChat, startDevKickoff, pingModelSlot } from '../agent/needChatService'
 import { startProtoChat, repairProtoPages, refreshSavedFloats } from '../build/ProtoDesignService'
+import { resumeCozePreviewFrame } from '../build/cozeProto'
+import { previewDocument } from '../build/protoTemplate'
+import { publishPreviewPage } from '../build/protoPreviewHost'
 import { downloadLocalSource, installLocalSite, localSiteStatus, setupLocalSite } from '../build/LocalSiteService'
 import {
   appendNeedChange,
@@ -24,6 +27,8 @@ import {
   readPrototypeHtml,
   saveWechatQr,
   wechatQrSrc,
+  saveLogo,
+  logoSrc,
   readPrototypePages,
   editSelectedSwatch,
   updatePaletteSwatch,
@@ -41,6 +46,17 @@ function ok<T>(data: T): { ok: true; data: T } {
 
 function fail(message: string, code = 'error'): { ok: false; code: string; message: string } {
   return { ok: false, code, message }
+}
+
+/** 对话或面板传来的 png/jpg data URL，解成字节；不合规返回错误文案 */
+function imageBytes(data: unknown, what: string): Buffer | string {
+  const m = /^data:image\/(png|jpe?g);base64,([A-Za-z0-9+/=]+)$/.exec(String(data || ''))
+  if (!m) return '只收 png 或 jpg 图片'
+  const bytes = Buffer.from(m[2], 'base64')
+  if (bytes.length > 2 * 1024 * 1024) return `${what}图片超过 2MB，请压缩后再传`
+  const png = bytes[0] === 0x89 && bytes[1] === 0x50
+  const jpg = bytes[0] === 0xff && bytes[1] === 0xd8
+  return png || jpg ? bytes : '只收 png 或 jpg 图片'
 }
 
 export function registerIpc(): void {
@@ -108,6 +124,13 @@ export function registerIpc(): void {
     return ok(true)
   })
   ipcMain.handle('jz:auth:session', () => ok(AuthService.session()))
+  ipcMain.handle('jz:auth:refresh', async () => {
+    try {
+      return ok(await AuthService.refreshPlan())
+    } catch {
+      return ok(AuthService.session())
+    }
+  })
   ipcMain.handle('jz:dashboard:get', () => ok(dashboardSnapshot()))
   ipcMain.handle('jz:auth:updateProfile', (_e, payload) => ok(AuthService.updateProfile(payload || {})))
 
@@ -123,13 +146,13 @@ export function registerIpc(): void {
     return site ? ok(site) : fail(SiteService.quotaMessage() || '无法新建站点')
   })
   ipcMain.handle('jz:sites:quota', () => ok(SiteService.quota()))
-  ipcMain.handle('jz:sites:open', (_e, payload: { id?: string }) => {
+  ipcMain.handle('jz:sites:open', async (_e, payload: { id?: string }) => {
     const id = String(payload?.id || '')
     if (!id) return fail('没有这个站点')
-    const site = SiteService.open(id)
+    const site = await SiteService.open(id)
     return site ? ok(site) : fail('没有这个站点')
   })
-  ipcMain.handle('jz:sites:openCurrent', () => ok(SiteService.openCurrent()))
+  ipcMain.handle('jz:sites:openCurrent', async () => ok(await SiteService.openCurrent()))
   ipcMain.handle('jz:sites:touch', (_e, payload: { id?: string; name?: string }) => {
     const site = SiteService.touch(
       payload?.id ? String(payload.id) : undefined,
@@ -216,6 +239,7 @@ export function registerIpc(): void {
     if (!payload?.panel) return ok(readPanel())
     const before = readPanel()
     const saved = writePanel(payload.panel)
+    console.log('[panel] save', Object.keys(payload.panel).join(','), 'scaffold=', JSON.stringify(saved.scaffold))
     if (before.wechat !== saved.wechat || before.wechatMode !== saved.wechatMode || before.wechatQr !== saved.wechatQr) {
       try {
         refreshSavedFloats()
@@ -247,6 +271,22 @@ export function registerIpc(): void {
         { role: 'ai', text: '已存为微信二维码。右侧「补充信息 → 微信客服」已切到「上传二维码」，原型和开发都会用这张。' }
       ])
       return ok({ panel, src: wechatQrSrc(panel), messages: messagesForUi('need') })
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : String(error))
+    }
+  })
+  ipcMain.handle('jz:build:logo', () => ok(logoSrc(readPanel())))
+  ipcMain.handle('jz:build:saveLogo', (_e, payload: { data?: string; chat?: boolean }) => {
+    const bytes = imageBytes(payload?.data, 'Logo ')
+    if (typeof bytes === 'string') return fail(bytes)
+    try {
+      const panel = saveLogo(bytes)
+      if (!payload?.chat) return ok({ panel, src: logoSrc(panel) })
+      appendMessages('need', [
+        { role: 'user', text: '这是 Logo', images: [{ title: 'Logo', file: panel.logo }] },
+        { role: 'ai', text: 'Logo 存好了，右侧「补充信息 → Logo」能看到，页头品牌位会用它。' }
+      ])
+      return ok({ panel, src: logoSrc(panel), messages: messagesForUi('need') })
     } catch (error) {
       return fail(error instanceof Error ? error.message : String(error))
     }
@@ -286,15 +326,26 @@ export function registerIpc(): void {
       return fail(error instanceof Error ? error.message : '发送失败')
     }
   })
-  ipcMain.handle('jz:build:prototypeHtml', () => {
+  ipcMain.handle('jz:build:prototypeHtml', async () => {
     try {
       refreshSavedFloats()
     } catch (error) {
       console.warn('[proto] 补右下角按钮失败', error instanceof Error ? error.message : error)
     }
+    try {
+      await resumeCozePreviewFrame()
+    } catch (error) {
+      console.warn('[proto] 本机预览没有接上', error instanceof Error ? error.message : error)
+    }
     return ok(readPrototypeHtml())
   })
   ipcMain.handle('jz:build:prototypePages', () => ok(readPrototypePages()))
+  ipcMain.handle('jz:build:previewDocument', async (_e, html: unknown) => {
+    return ok(await previewDocument(typeof html === 'string' ? html : ''))
+  })
+  ipcMain.handle('jz:build:publishPreview', async (_e, html: unknown) => {
+    return ok(await publishPreviewPage(typeof html === 'string' ? html : ''))
+  })
   ipcMain.handle(
     'jz:build:savePrototypePage',
     (_e, payload: { name?: string; html?: string; changeLine?: string }) => {

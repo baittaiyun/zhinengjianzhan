@@ -2,7 +2,8 @@ import fs from 'fs'
 import http from 'http'
 import path from 'path'
 import { readAgentSkill } from '../agent/readSkill'
-import { readLocalSite } from '../agent/buildSession'
+import { readLocalSite, readPanel } from '../agent/buildSession'
+import { scaffoldBrief } from '../agent/needChatPrompt'
 import { guardSiteWrite } from '../agent/write-guard'
 import { askCode, askReply, noteStop } from './devAsk'
 import { emitDevWork } from './devWork'
@@ -66,6 +67,7 @@ function rules(): string {
     readAgentSkill('fastadmin/develop/jzcms-tags.md'),
     '## SCHEMA',
     readAgentSkill('fastadmin/develop/jzcms-schema.md'),
+    scaffoldBrief(readPanel()),
     '文件用 <<<FILE 相对路径 开头，下一行起是全文，<<<END 结束。'
   ]
     .filter(Boolean)

@@ -17,6 +17,7 @@ const electronAPI: ElectronAPI = {
     buy: (planId: number) => ipcRenderer.invoke('jz:plan:buy', { planId }),
     logout: () => ipcRenderer.invoke('jz:auth:logout'),
     session: () => ipcRenderer.invoke('jz:auth:session'),
+    refresh: () => ipcRenderer.invoke('jz:auth:refresh'),
     updateProfile: (payload) => ipcRenderer.invoke('jz:auth:updateProfile', payload)
   },
   dashboard: {
@@ -51,11 +52,15 @@ const electronAPI: ElectronAPI = {
     savePanel: (panel: NeedPanelState) => ipcRenderer.invoke('jz:build:savePanel', { panel }),
     wechatQr: () => ipcRenderer.invoke('jz:build:wechatQr'),
     saveWechatQr: (data: string, chat?: boolean) => ipcRenderer.invoke('jz:build:saveWechatQr', { data, chat }),
+    logo: () => ipcRenderer.invoke('jz:build:logo'),
+    saveLogo: (data: string, chat?: boolean) => ipcRenderer.invoke('jz:build:saveLogo', { data, chat }),
     chat: (payload) => ipcRenderer.invoke('jz:build:chat', payload),
     startProto: () => ipcRenderer.invoke('jz:build:startProto'),
     repairProto: () => ipcRenderer.invoke('jz:build:repairProto'),
     prototypeHtml: () => ipcRenderer.invoke('jz:build:prototypeHtml'),
     prototypePages: () => ipcRenderer.invoke('jz:build:prototypePages'),
+    previewDocument: (html: string) => ipcRenderer.invoke('jz:build:previewDocument', html),
+    publishPreview: (html: string) => ipcRenderer.invoke('jz:build:publishPreview', html),
     savePrototypePage: (payload: { name: string; html: string; changeLine?: string }) =>
       ipcRenderer.invoke('jz:build:savePrototypePage', payload),
     appendNeedChange: (payload: { kind: 'proto' | 'dev'; line: string }) =>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { INDUSTRY_GROUPS } from '@/components/build/industry-catalog'
+import { INDUSTRY_GROUPS, industryItemMatches, industryMatchRank } from '@/components/build/industry-catalog'
 
 const model = defineModel<string>({ default: '' })
 
@@ -13,12 +13,13 @@ const panelStyle = ref({ top: '0px', left: '0px', width: '280px' })
 const filtered = computed(() => {
   const query = q.value.trim().toLowerCase()
   if (!query) return INDUSTRY_GROUPS
-  return INDUSTRY_GROUPS.map((group) => ({
-    name: group.name,
-    items: group.items.filter(
-      (name) => name.toLowerCase().includes(query) || group.name.toLowerCase().includes(query)
-    )
-  })).filter((group) => group.items.length > 0)
+  return INDUSTRY_GROUPS.map((group) => {
+    const groupHit = group.name.toLowerCase().includes(query)
+    const items = (groupHit ? group.items : group.items.filter((name) => industryItemMatches(name, query)))
+      .slice()
+      .sort((a, b) => industryMatchRank(b, query) - industryMatchRank(a, query))
+    return { name: group.name, items }
+  }).filter((group) => group.items.length > 0)
 })
 
 function place() {

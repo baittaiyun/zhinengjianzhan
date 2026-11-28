@@ -1,4 +1,4 @@
-import type { ChatColumns, ChatPalette, NeedPanelState, PanelPage } from './buildSession'
+import type { ChatColumns, ChatPalette, NeedPanelState, NeedSettled, PanelPage } from './buildSession'
 
 export type ModelOutcome = { summary: string; text: string; data: Record<string, unknown> | null }
 
@@ -69,21 +69,12 @@ function stripProtocolMarkup(text: string): string {
 /** 给用户看的话里不带技能、文件路径和检查代号。命中的段落整段丢掉。 */
 function stripRuleLeak(text: string): string {
   const leak =
-    /技能|write_file|application\/|nav-tabs|resources\/agents|\.env\b|ENV_FORBIDDEN|HERO_COPY|ADMIN_SHAPE|OFFICIAL_UI|data-tip|site-front|admin-build|硬检查|落盘|【思考|【提交数据】|php think/
+    /write_file|application\/|nav-tabs|resources\/agents|\.env\b|ENV_FORBIDDEN|HERO_COPY|ADMIN_SHAPE|OFFICIAL_UI|data-tip|site-front|admin-build|【思考|【提交数据】|php think/
   const kept = text
     .split(/\n{2,}/)
     .map((part) => part.trim())
     .filter((part) => part && !leak.test(part))
   return kept.join('\n\n').trim()
-}
-
-function spokenFallback(data: Record<string, unknown> | null): string {
-  const row = data && typeof data === 'object' ? data : null
-  const nested = row?.panel && typeof row.panel === 'object' ? (row.panel as Record<string, unknown>) : row
-  if (Array.isArray(nested?.pages) && nested.pages.length) {
-    return '各页设计记下了，写到右边了。\n\n接着问现成材料：公司介绍、产品或服务、案例、图片，手头有没有？没有就说没有，后面由 AI 写。'
-  }
-  return '记下了。'
 }
 
 export function splitOutcome(raw: string): ModelOutcome {
@@ -118,7 +109,7 @@ export function outcomeFromComplete(content: string, think: string): ModelOutcom
   const text = stripRuleLeak(stripProtocolMarkup(spoken.text))
   return {
     summary: spoken.summary || planned.summary,
-    text: text || spokenFallback(data),
+    text,
     data
   }
 }
@@ -174,6 +165,11 @@ export function asPanel(value: unknown): Partial<NeedPanelState> | null {
   if (typeof nested.slogan === 'string' && nested.slogan.trim()) patch.slogan = nested.slogan.trim()
   if (nested.audience === 'b' || nested.audience === 'c' || nested.audience === 'both') patch.audience = nested.audience
   if (typeof nested.reference === 'string' && nested.reference.trim()) patch.reference = nested.reference.trim()
+  if (typeof nested.phone === 'string' && nested.phone.trim()) patch.phone = nested.phone.trim()
+  if (typeof nested.address === 'string' && nested.address.trim()) patch.address = nested.address.trim()
+  if (typeof nested.hours === 'string' && nested.hours.trim()) patch.hours = nested.hours.trim()
+  if (typeof nested.email === 'string' && nested.email.trim()) patch.email = nested.email.trim()
+  if (typeof nested.icp === 'string' && nested.icp.trim()) patch.icp = nested.icp.trim()
   if (typeof nested.notes === 'string' && nested.notes.trim()) patch.notes = nested.notes.trim()
   if (typeof nested.protoChanges === 'string' && nested.protoChanges.trim()) patch.protoChanges = nested.protoChanges.trim()
   if (typeof nested.devChanges === 'string' && nested.devChanges.trim()) patch.devChanges = nested.devChanges.trim()
@@ -186,7 +182,27 @@ export function asPanel(value: unknown): Partial<NeedPanelState> | null {
   if (mustNot.length) patch.mustNot = mustNot
   const pages = asPages(nested.pages) || asPages(row.pages)
   if (pages) patch.pages = pages
+  if (typeof nested.purpose === 'string' && nested.purpose.trim()) patch.purpose = nested.purpose.trim()
+  const hero = String(nested.heroStyle || row.heroStyle || '').trim().toLowerCase()
+  if (hero === 'hero' || hero === 'banner') patch.heroStyle = hero
+  const settled = asSettled(nested.settled) || asSettled(row.settled)
+  if (settled) patch.settled = settled
   return Object.keys(patch).length ? patch : null
+}
+
+/** 模型交的 settled：["columns"] 或 {columns:true}，只认清单里的几项 */
+export function asSettled(value: unknown): NeedSettled | undefined {
+  const keys = ['columns', 'pages', 'firstScreen', 'style', 'extrasAsked'] as const
+  const out: NeedSettled = {}
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const key = String(item || '').trim()
+      if ((keys as readonly string[]).includes(key)) out[key as (typeof keys)[number]] = true
+    }
+  } else if (value && typeof value === 'object') {
+    for (const key of keys) if ((value as Record<string, unknown>)[key] === true) out[key] = true
+  }
+  return Object.keys(out).length ? out : undefined
 }
 
 export function imageRequestsFromData(data: Record<string, unknown> | null): { title: string; prompt: string }[] {

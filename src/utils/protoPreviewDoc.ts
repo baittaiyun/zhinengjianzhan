@@ -1,7 +1,7 @@
 /** 预览用：只在预览里换页或滚锚点，禁止任何外链、新窗口和跳出 iframe 的跳转。 */
-export function buildProtoPreviewDoc(raw: string, query = ''): string {
+export function buildProtoPreviewDoc(raw: string, query = '', dropRemote = false): string {
   if (!raw) return ''
-  const shown = withImageBlocks(raw)
+  const shown = stripRunnableScripts(withImageBlocks(raw), dropRemote)
   const html = query ? withPreviewQuery(shown) : shown
   const boot = previewQueryBoot(query) + PREVIEW_BOOT + PREVIEW_EDIT_BOOT
   if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (tag) => `${tag}${boot}`)
@@ -19,6 +19,8 @@ function imageBlock(id: string, index: number): string {
 }
 
 function withImageBlocks(raw: string): string {
+  // 占位符被当文字写在标签中间时，预览里当图画，不显示成一串地址
+  raw = raw.replace(/>(\s*)\{\{([a-z0-9-]+)\}\}(\s*)</gi, (_m, a: string, id: string, b: string) => `>${a}<img src="{{${id}}}" alt="" style="display:block;width:100%;height:100%;object-fit:cover">${b}<`)
   const ids = [...new Set([...raw.matchAll(/\{\{([a-z0-9-]+)\}\}/gi)].map((m) => m[1]))]
   let html = raw
   ids.forEach((id, index) => {
@@ -26,6 +28,15 @@ function withImageBlocks(raw: string): string {
     html = html.replace(new RegExp(`url\\(\\s*\\{\\{${id}\\}\\}\\s*\\)`, 'gi'), `url("${src}")`).split(`{{${id}}}`).join(src)
   })
   return html
+}
+
+function stripRunnableScripts(html: string, dropRemote: boolean): string {
+  return html.replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (all, attrs: string, body: string) => {
+    if (/type\s*=\s*["'][^"']*(?:json|importmap)/i.test(attrs)) return all
+    if (dropRemote && /\ssrc\s*=/i.test(attrs)) return ''
+    if (!/\ssrc\s*=/i.test(attrs) && body.length > 4000) return ''
+    return all
+  })
 }
 
 /** srcdoc 里 location.search 永远为空，换页带的 ?q= 只能由预览转交给页面脚本 */

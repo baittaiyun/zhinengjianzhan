@@ -14,7 +14,7 @@ import type { ProtoAiEditPayload, ProtoPickPayload } from '@/components/build/pr
 import { buildProtoPreviewDoc } from '@/utils/protoPreviewDoc'
 import { applyImageToElement, patchHtmlByEditId, stampEditIds, type ProtoElementPatch } from '@/utils/protoHtmlEdit'
 import { hasSiteHeader, isCompletePrototypeHtml, isStubPrototypeHtml } from '@/utils/protoHtmlValid'
-import { pageNameForHref } from '@/utils/protoNav'
+import { englishPageFile, markNavCurrent, pageNameForHref } from '@/utils/protoNav'
 import { graftSiteHeader, siteHeaderHtml } from '@/utils/protoSiteChrome'
 
 const emit = defineEmits<{ confirm: []; 'ai-edit': [ProtoAiEditPayload] }>()
@@ -174,10 +174,45 @@ const displayHtml = computed(() => {
   return graftSiteHeader(raw, header, name)
 })
 
+const previewBody = ref('')
+const previewUrl = ref('')
+let previewSeq = 0
+watch([displayHtml, viewQuery], ([html, query]) => {
+  const seq = ++previewSeq
+  previewUrl.value = ''
+  if (!html || isStubPrototypeHtml(html) || !isCompletePrototypeHtml(html)) {
+    previewBody.value = ''
+    return
+  }
+  void window.electronAPI.build.previewDocument(html).then(async (res) => {
+    if (seq !== previewSeq) return
+    const doc = res.ok && res.data ? buildProtoPreviewDoc(res.data, query) : ''
+    previewBody.value = doc
+    if (!doc) {
+      previewUrl.value = ''
+      return
+    }
+    const published = await window.electronAPI.build.publishPreview(doc)
+    if (seq !== previewSeq) return
+    previewUrl.value = published.ok && published.data ? published.data : ''
+  })
+})
+
 const previewReady = computed(
   () => Boolean(displayHtml.value) && isCompletePrototypeHtml(displayHtml.value) && !isStubPrototypeHtml(displayHtml.value)
 )
-const iframeSrcdoc = computed(() => (previewReady.value ? buildProtoPreviewDoc(displayHtml.value, viewQuery.value) : ''))
+const iframeSrcdoc = computed(() => {
+  if (!previewReady.value || !previewBody.value) return ''
+  let doc = buildProtoPreviewDoc(previewBody.value, viewQuery.value, true)
+  let origin = ''
+  try {
+    origin = previewUrl.value ? new URL(previewUrl.value).origin : ''
+  } catch {
+    origin = ''
+  }
+  if (!origin) return doc
+  return doc.replace(/(href|src)=(["'])\/a\//gi, `$1=$2${origin}/a/`).replace(/url\(\s*(['"]?)\/a\//gi, `url($1${origin}/a/`)
+})
 const previewSrcdoc = computed(() =>
   editMode.value && editFrozenSrcdoc.value ? editFrozenSrcdoc.value : iframeSrcdoc.value
 )
@@ -234,6 +269,13 @@ function scheduleSyncEditModeToFrames() {
   window.setTimeout(syncEditModeToFrames, 100)
 }
 
+function renderCurrentPage(): void {
+  editFrozenSrcdoc.value = ''
+  const row = savedPages.value.find((item) => item.name === viewName.value)
+  if (row?.html) pageHtml.value = row.html
+  iframeMountKey.value += 1
+}
+
 function toggleEditMode() {
   if (!previewReady.value) return
   const on = !editMode.value
@@ -245,9 +287,7 @@ function toggleEditMode() {
     nextTick(() => scheduleSyncEditModeToFrames())
   } else {
     pick.value = null
-    editFrozenSrcdoc.value = ''
-    const row = savedPages.value.find((item) => item.name === viewName.value)
-    if (row?.html) pageHtml.value = row.html
+    renderCurrentPage()
     nextTick(() => syncEditModeToFrames())
   }
 }
@@ -255,9 +295,7 @@ function toggleEditMode() {
 function closeEditMode() {
   editMode.value = false
   pick.value = null
-  editFrozenSrcdoc.value = ''
-  const row = savedPages.value.find((item) => item.name === viewName.value)
-  if (row?.html) pageHtml.value = row.html
+  renderCurrentPage()
   nextTick(() => syncEditModeToFrames())
 }
 
@@ -400,6 +438,7 @@ function onPreviewMessage(event: MessageEvent) {
 function onPreviewFrameLoad(event: Event) {
   const frame = event.target
   if (!(frame instanceof HTMLIFrameElement)) return
+  if ((frame.getAttribute('src') || '').startsWith('http://127.0.0.1:')) return
   const doc = previewSrcdoc.value
   if (!doc) return
   let escaped = false
@@ -432,7 +471,10 @@ onMounted(async () => {
     const index = savedPages.value.findIndex((item) => item.name === page.name)
     if (index >= 0) savedPages.value[index] = { ...savedPages.value[index], ...page }
     else savedPages.value.push(page)
-    if (viewName.value === page.name) pageHtml.value = page.html
+    if (viewName.value === page.name) {
+      pick.value = null
+      renderCurrentPage()
+    }
   })
   const pages = await window.electronAPI.build.prototypePages()
   if (pages.ok) savedPages.value = pages.data
@@ -503,15 +545,24 @@ onUnmounted(() => {
         <div class="stage-wrap" :class="viewport === 'phone' ? 'thin-scroll-dark' : ''">
           <div ref="exportStage" class="stage" :style="stageStyle">
             <iframe
-              v-if="previewReady"
-              :key="viewName + ':' + iframeMountKey"
+              v-if="editMode && previewSrcdoc"
+              :key="'edit-' + viewName + ':' + iframeMountKey"
               class="proto-frame"
               sandbox="allow-scripts allow-same-origin allow-forms"
               :srcdoc="previewSrcdoc"
               title="原型"
               @load="onPreviewFrameLoad"
             />
+            <iframe
+              v-else-if="previewUrl"
+              :key="previewUrl"
+              class="proto-frame"
+              sandbox="allow-scripts allow-forms"
+              :src="previewUrl"
+              title="原型"
+            />
             <ProtoDesigningAnim v-else-if="firstDraw" :caption="caption" />
+            <ProtoDesigningAnim v-else-if="previewReady" caption="正在打开预览" />
             <ProtoEmptyState v-else />
             <div v-if="previewReady && coding" class="coding-mask">
               <p><LiveStatusText text="UI设计师正在与程序员沟通" /></p>
@@ -572,15 +623,24 @@ onUnmounted(() => {
       @reset-zoom="resetZoom"
     >
       <iframe
-        v-if="pageHtml"
-        :key="'modal-' + viewName + ':' + iframeMountKey"
+        v-if="editMode && previewSrcdoc"
+        :key="'modal-edit-' + viewName + ':' + iframeMountKey"
         class="proto-frame"
         sandbox="allow-scripts allow-same-origin allow-forms"
         :srcdoc="previewSrcdoc"
         title="原型"
         @load="onPreviewFrameLoad"
       />
+      <iframe
+        v-else-if="previewUrl"
+        :key="'modal-' + previewUrl"
+        class="proto-frame"
+        sandbox="allow-scripts allow-forms"
+        :src="previewUrl"
+        title="原型"
+      />
       <ProtoDesigningAnim v-else-if="firstDraw" :caption="caption" />
+      <ProtoDesigningAnim v-else-if="previewReady" caption="正在打开预览" />
       <ProtoEmptyState v-else />
     </ProtoPreviewModal>
   </div>
