@@ -4,6 +4,18 @@
 
 当前版本 1.0.3。应用 ID：`com.btyit.jianzhanzhiniao`。
 
+## 官网
+
+四川柏态云科技有限公司。官网 [www.btyit.com](https://www.btyit.com)。
+
+建站智脑产品页：[www.btyit.com/list/9](https://www.btyit.com/list/9)。用对话把栏目和页面梳理清楚，确认原型之后，再生成可维护的站点和后台。
+
+桌面端下载：[www.btyit.com/download](https://www.btyit.com/download)。
+
+## 界面
+
+![AI 工作台](screenshots/workbench.png)
+
 ## 软件里有什么
 
 - **AI 工作台**：登录后的首页。
